@@ -32,6 +32,8 @@
     </nav>
     <button id="install-board" class="primary install-button">⇩ Install on board</button>
     <button id="install-sensortest" class="install-button sensor-test-button" title="Install a firmware that checks every sensor and logs all readings to SD">◎ Sensor test</button>
+    <button id="install-center" class="install-button sensor-test-button" title="Install a firmware that just holds every servo at its centre (for fitting horns and linkages)">⊕ Centre servos</button>
+    <button id="install-servotest" class="install-button sensor-test-button" title="Install a firmware that loops X, Y, circle and diagonal servo motion until unplugged">↻ Servo test</button>
     <div class="sidebar-go" id="sidebar-go"><span class="go-light"></span><div><strong>NO-GO</strong><p>Open the launch checklist.</p></div></div>
     <div class="theme-switch" role="group" aria-label="Appearance"><button data-theme-choice="light">Light</button><button data-theme-choice="dark">Dark</button><button data-theme-choice="terminal">Term</button><button data-theme-choice="system">System</button></div>
     <div class="sidebar-note"><span class="dot"></span> Runs on your Mac<p>Nothing leaves this computer.</p></div>
@@ -221,7 +223,7 @@
           <button id="dfu-refresh">Look for the board</button></article>
         <article class="card"><span class="eyebrow">STEP 3</span><h2>Flash</h2>
           <p class="help">Always flash the <strong>bench</strong> image first and pass every bench check before you flash the <strong>flight</strong> image.</p>
-          <div class="actions"><button id="flash-bench">Flash bench image</button><button id="flash-flight" class="primary">Flash flight image</button><button id="flash-sensortest">Flash sensor test</button></div>
+          <div class="actions"><button id="flash-bench">Flash bench image</button><button id="flash-flight" class="primary">Flash flight image</button><button id="flash-sensortest">Flash sensor test</button><button id="flash-center">Flash servo centre</button><button id="flash-servotest">Flash servo test</button></div>
           <div id="flash-status" class="assessment">—</div>
           <details><summary>Flash log</summary><pre id="flash-log" class="log">—</pre></details>
           <p class="help">Afterwards, <strong>unplug USB and the battery</strong> to power-cycle. A red LED with the parachute servo open means safe mode; power-cycle again with the board at rest.</p></article>

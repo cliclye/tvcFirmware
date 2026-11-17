@@ -126,10 +126,11 @@ board has no serial port yet).
 The bench image never arms. The gimbal always tries to hold the motor so that it would push the
 rocket back to vertical.
 
-1. **Power-up self test** (LiPo connected). Red → green → blue on the LED, a short beep, then servo A sweeps centre → max → min → centre, then
+1. **Power-up self test** (LiPo connected). Red → green → blue on the LED (the bench image is silent; the flight
+   image adds a short beep), then servo A sweeps centre → max → min → centre, then
    servo B does the same, then the parachute servo opens and closes. Make sure the right servo
    moves at each step. Watch for binding: if the gimbal hits a stop, shrink `MIN_US`/`MAX_US`
-   for that servo. If you hear no beep at all, the buzzer is not working; note it.
+   for that servo. To check the buzzer, use Live → Pad tools → "LED + buzzer check", or listen for the flight image's power-up beep; note it if there is none.
 2. **Nose axis.** Stand the rocket nose-up and keep it still. A **solid green LED** means the
    board thinks it's vertical, so `EASYTVC_NOSE_AXIS` is right. If the green LED is off, open
    **Live → Pad tools**: it reads the bench image's raw accelerometer and suggests the nose axis
@@ -200,7 +201,8 @@ moves the TVC servos. The parachute servo stays where it is, so it can't drop a 
 
 1. Pack the parachute and close the release. Fit the E12-0 and the igniter. Put the rocket on
    the stand.
-2. Connect the battery. You get a beep and the gimbal sweep, then the green LED blinks slowly.
+2. Connect the battery with the rocket still. You get a beep and the gimbal sweep, then the green LED
+   blinks slowly. Every light and beep is explained in [flight-computer-manual.txt](flight-computer-manual.txt).
 3. **Hands off.** Once the rocket has stood vertical (within 10°) and still for 3 s, the green
    LED goes **solid** and the buzzer chirps once a second. It is now **ARMED**. It also takes the
    final gyro calibration from those 3 s.
@@ -208,10 +210,11 @@ moves the TVC servos. The parachute servo stays where it is, so it can't drop a 
    - **Red LED with a long beep every 2 s: do not launch.** That means the IMU failed, there's
      no SD card, the configuration is invalid, or this is a recovery boot. Power-cycle and
      check.
-4. Clear the area and launch. Launch is detected after 40 ms above 2.5 g along the nose, and
-   TVC starts 80 ms later. It runs until burnout, then centres the gimbal.
-5. The parachute servo opens at detected apogee, or at the latest `EASYTVC_CHUTE_BACKUP_MS`
-   (7 s) after launch. **Set that to your OpenRocket apogee time + about 0.5 s.**
+4. Clear the area and launch. Launch is detected after 40 ms above `EASYTVC_LAUNCH_ACCEL_G` (1.8 g now)
+   along the nose, and TVC starts 80 ms later. It runs until burnout, then centres the gimbal.
+5. Recovery fires at detected apogee, or at the latest the backup time after launch (5.8 s now): the
+   release servo if one is configured, and the ejection charge on P1/P3 only once the pyro outputs are
+   unlocked (see "Pyro bench test"). **Set the backup to your simulated apogee time + about 0.5 s.**
 6. 20 s after launch the buzzer starts a locator double-beep.
 
 ### After the flight

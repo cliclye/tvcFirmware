@@ -491,12 +491,14 @@ static bool calibrate_baro(uint32_t *last_us)
 
 /* ---- outputs ---- */
 
+#if !EASYTVC_BENCH_MODE || EASYTVC_PYRO_OUTPUTS_COMPILED_IN   /* the power-up beep: see main() */
 static void beep_blocking(uint32_t ms)
 {
     EasyTVC_GPIO_BuzzerSet(true);
     STM32_DelayMilliseconds(ms);
     EasyTVC_GPIO_BuzzerSet(false);
 }
+#endif
 
 static void write_outputs(uint16_t pulse_a, uint16_t pulse_b, bool chute_open)
 {
@@ -782,7 +784,12 @@ int main(void)
             STM32_DelayMilliseconds(250U);
             EasyTVC_GPIO_LedSet(led, false);
         }
+#if !EASYTVC_BENCH_MODE || EASYTVC_PYRO_OUTPUTS_COMPILED_IN
+        /* "the buzzer works": the flight image checks it at every power-up; the bench image, used
+         * for servo and gimbal testing, stays quiet (its error beeps still sound). The pyro bench
+         * image keeps it: it is the one that must never be mistaken for another. */
         beep_blocking(100U);
+#endif
         servo_self_test();
     }
     bool baro_ok = baro_start();

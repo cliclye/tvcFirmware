@@ -1,0 +1,301 @@
+EASYTVC FLIGHT COMPUTER: OPERATING MANUAL
+Rocket: TVCRocket V5.5 (finless, thrust-vector control)   Firmware 0.5.0   2026-11-11
+
+Everything here is taken from what the firmware actually does (Core/Src/main.c and
+sensor_test.c). Where something can't be known from the code it is marked [UNVERIFIED].
+Nothing in this firmware has flown yet.
+
+==========================================================================================
+0. READ THIS FIRST (SAFETY)
+==========================================================================================
+ 1. NOTHING THAT CAN FIRE IS CONNECTED UNTIL THE PYRO TEST HAS PASSED. No igniter, no e-match,
+    no charge on P1 or P3 until the pyro bench test (section 11) passed with a test load.
+    P2 is NEVER used: it is the processor's debug pin and goes high at every reset.
+ 2. THE PARACHUTE: with the current setup nothing on the board deploys it. The charge on P1 is
+    the only recovery and the pyro outputs are locked in the firmware, so it never fires.
+    Studio says so in red ("No parachute"). Only fly like this with a motor that has its own
+    ejection charge, or after you unlock the pyro outputs (section 11).
+ 3. POWER UP WITH THE ROCKET STILL. If the board is moving or turning when it starts, it
+    assumes it has just rebooted in the air and refuses to arm (red LED, long beeps).
+ 4. HANDS OFF once the green LED is solid. Solid green + a chirp every second = ARMED.
+ 5. NOTHING SENT FROM STUDIO CAN ARM, LAUNCH OR OPEN THE PARACHUTE. Studio's pad tools only
+    work while the rocket is idle and not armed, and the board ignores them otherwise.
+ 6. BATTERY: 2S LiPo (7.4 V) ONLY. Never 3S (the servo regulator overheats). Charge it before
+    every flight; don't fly below 7.6 V resting.
+ 7. INSTALL FIRMWARE WITH THE BATTERY DISCONNECTED (USB-C only).
+
+==========================================================================================
+1. THE BOARD (EasyTVC v0.1)
+==========================================================================================
+  XT30            battery in (bottom edge). Unplugging it is the power switch.
+                  Your V5.5 parts list has a toggle switch: if it is wired in series with the
+                  battery lead it is the power switch.                          [UNVERIFIED]
+  Servo headers   S1-S4, 3 pins each: signal / 5V / GND. Now: S1 = TVC servo (firmware B),
+                  S2 = TVC servo (firmware A), S3 and S4 free.
+  Pyro terminals  P1, P2, P3, SW (top edge). P1 = parachute charge. P2 = NEVER. P3 free.
+                  The firmware never reads the SW terminal: whether the vendor board needs it
+                  closed before the pyro outputs get power is unknown.          [UNVERIFIED]
+  7-pin connector 3.3V, 5V, TX2, RX2, SCL2, SDA2, GND: the radio (XIAO ESP32-C3) plugs in here.
+  USB-C           for installing firmware only (no USB serial).
+  BOOT / RST      hold BOOT while plugging in USB-C to enter firmware-install (DFU) mode.
+  microSD slot    flight data. Use a DEDICATED card (see section 9).
+  RGB LED         blue / green / red, see section 5. Buzzer: see section 5.
+  NOTE: the LEDs run at 10 % brightness on purpose. They are dim in daylight: shade them
+  with your hand. Raise it in Studio -> Rocket setup ("Status LED brightness") if you want.
+
+==========================================================================================
+2. WHICH FIRMWARE IS ON THE BOARD?  (Studio: Install on board)
+==========================================================================================
+  FLIGHT       arms itself on the pad and flies. This is the one for launching.
+  BENCH        never arms. The gimbal follows the board by hand, for checking servo
+               directions and alignment. Green LED = the gimbal is following you.
+  SENSOR TEST  checks every sensor and logs all readings to the SD card. Never arms,
+               servos stay still. Use it flat on the desk.
+  SERVO CENTRE holds every servo at its centre and does nothing else: no sensors, no SD
+               card, no radio, never arms. For fitting horns and linkages (Studio ->
+               "Centre servos"). Green solid + blue blinking.
+  SERVO TEST   loops a servo demo until the battery is unplugged: X min-to-max x5, Y x5, a
+               circle both ways, both diagonals (Studio -> "Servo test"). Silent. Green solid +
+               blue blinking fast. No sensors, never arms.
+  PYRO BENCH   never arms. Pyro outputs are LIVE for the test with an LED/resistor ONLY.
+               Fast red blink + a chirp every 5 s. NEVER put this one in a rocket.
+  How to tell: Studio -> Live shows the image name once connected. By lights alone:
+    fast red blinking + a chirp every 5 s ........ pyro bench
+    solid green + a chirp every second ........... flight, ARMED
+    slow or fast green blinking on a still board . flight, waiting to arm
+    solid green, no chirp, blue blinking ......... bench, servo centre (servos are motionless and
+                                                   hold still when you tilt the board), or sensor
+                                                   test (3 s fast-green test and two beeps)
+
+==========================================================================================
+3. TURNING IT ON AND OFF
+==========================================================================================
+  ON : connect the battery (XT30) with the rocket held still and upright, or on the stand.
+       Connect the battery LAST if servos/radio are already plugged in.
+  OFF: unplug the battery. Do this BEFORE removing the SD card (it saves data about once a
+       second; pulling the card or power mid-write can lose the last second).
+  Wait for the power-up sequence below to finish before you touch or move the rocket.
+
+==========================================================================================
+4. WHAT HAPPENS AT POWER-UP (flight and bench images, about 7 seconds, times approximate)
+==========================================================================================
+  Step  How long   What you see / hear                           What it means
+  ----  ---------  -------------------------------------------   -------------------------------
+  1     instant    servos snap to centre                         outputs safe from the first moment
+  2     0.5 s      (nothing)                                     starts the IMU and checks the board
+                                                                 is not moving
+  3     0.75 s     RED, then GREEN, then BLUE, 0.25 s each       the three LEDs work
+  4     0.1 s      one short beep (FLIGHT image only: the     the buzzer works
+                   bench and servo-centre images are silent)
+  5     2.5 s      servo A sweeps centre > max > min > centre,   self-test: a wrong channel or a
+                   then servo B the same                         binding gimbal is obvious here.
+                                                                 Keep fingers clear of the linkage.
+  6     1-1.5 s    all lights OFF while it starts the barometer  (normal pause: the SD card starts)
+                   and the SD card
+  7     1.5 s      SNAPSHOT:                                     quick health check:
+                     BLUE lit  = IMU (motion sensor) found         (not lit = that sensor failed)
+                     GREEN lit = barometer found
+                     RED lit   = NO SD card
+                   Healthy = blue + green lit, red OFF.
+                   Meanwhile it measures the gyro and the        HOLD STILL. Moving now makes it
+                   pressure.                                     retry or use a less accurate zero.
+  8     -          normal operation (section 5a)
+  A board that powers up while moving or turning, or after a watchdog/software reset, skips
+  steps 3-5: no LED test, no beep, no sweep. It goes straight to a RECOVERY BOOT (section 5c).
+  Moving means: pushed or turned noticeably during the first half-second (more than about
+  35 degrees per second, or a shake of 30 % of gravity). A steady hand or the stand is fine.
+
+==========================================================================================
+5. LIGHTS AND BUZZER: WHAT EVERYTHING MEANS
+==========================================================================================
+5a. THE THREE LEDS IN NORMAL OPERATION (FLIGHT image)
+  BLUE  blinking 1 per second ........... the program is running. If it ever stops blinking the
+                                           board has hung (it resets itself within a fraction
+                                           of a second, so you would see a restart).
+  GREEN off ............................. flight image: ready is not reached (see RED), or
+                                           you are in flight (green goes OUT at launch: normal)
+  GREEN slow blink (1 per second) ....... board is fine and WAITING: the rocket is not yet
+                                           vertical and still
+  GREEN fast blink (4 per second) ....... vertical and still: counting down the 3-second hold
+  GREEN SOLID ........................... ARMED. Hands off. Launch is now detected automatically.
+  RED   off ............................. no problem
+  RED   SOLID ........................... DO NOT LAUNCH: IMU failed, no SD card, invalid
+                                           configuration, recovery boot, or a FAULT in flight
+
+5b. THE BUZZER
+  1 short beep at power-up .............. buzzer works (flight image only; bench is silent)
+  Short chirp (0.06 s) every 1 s ........ ARMED (together with solid green)
+  Long beep (0.5 s) every 2 s ........... ERROR on the pad (together with solid red). DO NOT LAUNCH.
+  Two beeps every 3 s, from 20 s after
+  launch, until the battery is removed .. LOCATOR: find the rocket by ear
+  2 seconds of beeps + red/green/blue
+  cycling ............................... you pressed "LED + buzzer check" in Studio (pad only)
+  Silence ............................... normal in IDLE
+
+5c. RECOVERY BOOT (red solid + long beep every 2 s from the very start, no startup beep/sweep)
+  The board restarted unexpectedly, or was powered up while moving, so it must assume it may
+  be in the air. It will NOT arm, keeps the gimbal centred, and would open a parachute
+  release servo (if one were configured). A pyro charge never fires after a reboot.
+  Fix: if you are on the ground, unplug the battery, wait 2 s, hold the rocket still, power
+  up again. If it comes back, read section 10.
+
+5d. BENCH IMAGE
+  BLUE blinking = running.  GREEN solid = the gimbal is following your tilt; green off =
+  tilted past 25 degrees or sensors not ready (gimbal centres, then restarts).  RED = error.
+  It never arms and has no chirps. Power-up is silent (no beep); error beeps still sound.
+
+5e. SENSOR TEST IMAGE (board flat and still)
+  Power-up: red, green, blue, one beep.  Then 3 seconds of testing with GREEN blinking fast
+  (5 per second): do not touch it.  Result:
+    two short beeps + GREEN SOLID ........ everything passed
+    N long beeps + RED blinking N times ... the first failed group: 1 = IMU, 2 = barometer,
+                                            3 = SD card, 4 = power (pause, repeats)
+  After that: BLUE blinks 1 per second while the SD card is recording. Each power-up = one
+  session (about 9 minutes of space). Servos stay at centre, nothing arms.
+
+5f. PYRO BENCH IMAGE
+  RED blinking fast (2 per second) all the time + a short chirp every 5 s = pyro outputs
+  LIVE. The test LEDs on P1/P3 must stay DARK except during a pulse you start in Studio.
+
+5g. SERVO CENTRE IMAGE
+  Power-up: red, green, blue (silent, no beep). Then GREEN SOLID (holding centre) and BLUE blinking.
+  Every servo header is held at 1500 us, except the two TVC servos, which use their centre from
+  Rocket setup. Servos need the BATTERY (not just USB). Install the flight image again before flying.
+
+5g2. SERVO TEST IMAGE
+  Power-up: red, green, blue (silent), 1 s at centre, then loops forever: X sweeps (full min to
+  max, 5 times), Y sweeps (5 times), circle (3 laps each way), diagonal up, diagonal down.
+  Circle and diagonals use 70 % of each axis so the mount never passes its hard stop. Needs the
+  BATTERY. Unplug at once if anything binds. Install the flight image again before flying.
+
+5h. STUDIO'S "LED + BUZZER CHECK"
+  Live -> Pad tools. For 2 seconds: red, green, blue cycle and the buzzer beeps. Only works
+  while the rocket is idle and not armed.
+
+==========================================================================================
+6. PAD PROCEDURE (flight image), STEP BY STEP
+==========================================================================================
+  Current settings: launch at 1.8 g, backup timer 5.8 s, arm hold 3 s within 10 degrees,
+  disarm at 20 degrees, SD card required.
+  1. Bench-check everything first (servo directions, nose axis, sensor test PASSED).
+  2. Put the rocket on the stand, vertical. Check the SD card is in.
+  3. Pad-check list: Studio -> Launch checklist.
+  4. Connect the battery with the rocket still. Watch the power-up (section 4): after the
+     sweep you want blue + green lit, red off.
+  5. Wait. GREEN blinks slowly, then FAST once the rocket is vertical (within 10 degrees) and
+     still. After 3 seconds it goes SOLID and chirps: ARMED. It takes its final gyro zero from
+     those 3 seconds. Keep it still until then.
+       - Bumped or tipped past 20 degrees for half a second: it disarms and arms again once
+         still. Green solid does not mean "locked": hands off.
+       - Red solid + long beeps instead: DO NOT LAUNCH (section 10).
+  6. Connect the igniter to the motor, clear the area, launch. [Only after the pyro test has
+     passed: connect the parachute charge last, pointing away from people.]
+  7. If you abort: unplug the battery (it disarms when power is gone).
+
+==========================================================================================
+7. WHAT HAPPENS IN FLIGHT (you will see the lights go out and hear nothing)
+==========================================================================================
+  Motor lights ........ green goes out (it is armed no more, it is "flying")
+  0.1-0.4 s later ..... LAUNCH DETECTED: acceleration stayed above 1.8 g for 40 ms
+  +80 ms .............. TVC STARTS: the gimbal steers to keep the rocket vertical. It also
+                        compensates for the rocket spinning around its own axis.
+  ~3.4 s (F15) ........ BURNOUT: acceleration drops. TVC switches off, gimbal centres.
+  ~5 s ................ APOGEE: the rocket stops climbing. The charge on P1 is DUE here, or
+                        at 5.8 s after launch at the latest if apogee is not detected.
+                        With the pyro outputs locked it does not fire (event "CHARGE_DUE_LOCKED").
+  20 s after launch ... locator beeps start.
+  The board gives up TVC (state FAULT, red) if the rocket tilts past 25 degrees or sensors fail
+  for more than 0.1 s; the backup timer still runs. A single missed sensor reading is ridden
+  through and does not stop TVC.
+  Flight log: 100 readings per second to the SD card from arming to landing.
+
+==========================================================================================
+8. AFTER LANDING
+==========================================================================================
+  1. Wait for the locator beeps if you need to find it. Approach only when safe.
+  2. UNPLUG THE BATTERY first. If a charge was fitted, treat any charge that did not go off
+     as live until it has been safely dealt with.
+  3. Take the microSD card out.
+  4. Read it in Studio -> Flight logs -> "Read from SD card" (or "Save everything from
+     card"). It gives charts, events and a 3D replay of the flight.
+  5. Recharge the battery before the next flight. Every power-up is a new session; the 32
+     most recent are kept.
+
+==========================================================================================
+9. THE SD CARD
+==========================================================================================
+  - Use a dedicated card (1-32 GB SDHC). The board writes raw data with no file system.
+  - On the Mac, macOS will typically say the disk is not readable. Choose IGNORE or EJECT.
+    NEVER click "Initialize": that erases your flight data. Use Studio to read it instead.
+  - No card = RED solid and no arming (the flight image requires it).
+
+==========================================================================================
+10. TROUBLESHOOTING
+==========================================================================================
+  Nothing at all, no beep ....... battery not connected or flat; or the board is in firmware
+                                  install (DFU) mode (BOOT held while USB plugged in): no
+                                  lights is normal then. Check the XT30 and the battery voltage.
+  LEDs very dim ................. 10 % brightness by design. Shade them, or raise it in Rocket setup.
+  Red solid + long beeps, no
+  startup beep or sweep ......... recovery boot (section 5c): powered up while moving, or the
+                                  board reset. Power-cycle on the stand, held still.
+  Red solid + long beeps after a
+  normal startup ................ the snapshot shows why: blue not lit = IMU failed; red lit = no
+                                  SD card. Otherwise connect Studio -> Live: it lists the exact
+                                  error. An invalid configuration means reinstall from Studio.
+  Green slow-blinks forever ..... the rocket is not vertical AND still: within 10 degrees, no
+                                  one touching it, no wind rocking it. If it never goes fast even
+                                  when perfectly still, the nose axis is probably wrong: run the
+                                  sensor test standing nose-up, it must say POS_Y.
+  Green SOLID but no chirp, even
+  before the rocket is still .... you have the BENCH image installed (it never arms). Reinstall
+                                  the flight image from Studio -> Install on board.
+  Servos jitter or get hot ...... gains too aggressive for your linkage: slop or a slow servo.
+                                  Re-run Studio -> Tuning lab -> Test these gains.
+  Gimbal moves the wrong way ..... servo direction: run the bench tilt test (Launch checklist).
+  Buzzer silent ................. the buzzer may be wired/driven differently; [UNVERIFIED on your
+                                  board]. Lights still work. Tell me and I will check.
+  Studio won't connect (Wi-Fi) .. join the rocket's Wi-Fi first, then Live -> Wi-Fi UDP,
+                                  192.168.2.1, ports 14550. See docs/wireless-telemetry.md.
+  Radio lost in flight .......... nothing happens: the link has no effect on flight logic. The
+                                  SD card has every reading.
+
+==========================================================================================
+11. PYRO CHANNELS: HOW TO PROVE THEY WORK (before any igniter)
+==========================================================================================
+  The vendor says the pyro channels and their continuity detection are untested. Prove them:
+  1. Put an LED + 1 kohm resistor (or a small bulb) on P1 and P3, and a multimeter on DC volts
+     across each terminal. Leave P2 empty. No igniter, no charge, no motor.
+  2. Studio -> Install on board -> "Pyro bench test" (confirm test load only).
+  3. Power-up, reset and USB: the test LED must stay DARK. (A lit LED here means an igniter
+     would have fired on its own: stop and tell me.)
+  4. Studio -> Live -> Pad tools -> "Pyro channel test": P1 then P3, 250-500 ms. Each LED must
+     flash ONCE and the meter must jump to about the battery voltage (7.5-8.4 V on 2S).
+     A much lower voltage under load means it can't fire an igniter: do not rely on it.
+  5. Note the continuity dots on the Pyro tile with the load connected and not connected.
+  6. If the LED never lights, check the SW terminal first (section 1) [UNVERIFIED].
+  7. Only then do you ask for the flight firmware to be unlocked (one-line change), reinstall
+     the flight image, and do a ground ejection test with a small charge BEFORE flying.
+  Connect the igniter LAST, at the pad, with the rocket pointed away from people.
+
+==========================================================================================
+12. STUDIO IN ONE PAGE
+==========================================================================================
+  Rocket setup .. what the rocket is: servo headers, pyro terminal, recovery, mass and parts.
+  Tuning lab .... tests the TVC gains on your rocket (random flights + stress cases).
+  3D flight sim . flies your rocket with the real flight software; shows what would happen.
+  Board ......... build and install firmware (USB-C).
+  Live .......... dashboard (mission clock, altitude, tilt, battery, parachute countdown, 3D view)
+                  and Pad tools (status, config, log download, gimbal test, trim, board
+                  settings, pyro test, LED/buzzer check). Connects over Wi-Fi/Bluetooth/USB.
+  Launch checklist the go/no-go list. Flight logs the SD card, charts and 3D replay.
+  The Live dashboard's T- countdown runs on your Mac only and sends nothing to the rocket.
+
+==========================================================================================
+13. WHAT HAS NOT BEEN VERIFIED ON REAL HARDWARE
+==========================================================================================
+  - The buzzer, the pyro outputs, the continuity inputs and the SW terminal.
+  - The radio (XIAO + DroneBridge) and its range from inside the tube.
+  - Servo directions and the nose axis on the finished rocket (do the bench checks).
+  - The 5 V rail with servos AND the radio running: use a separate UBEC for the servos.
+  - The whole flight sequence. Treat the first flights as test flights: clear area, low wind.

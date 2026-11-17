@@ -198,7 +198,7 @@ def write_config(project: Path, values: dict) -> dict:
 # build / flash
 # --------------------------------------------------------------------------------------------
 
-IMAGES = ("bench", "flight", "sensortest", "pyrobench")
+IMAGES = ("bench", "flight", "sensortest", "pyrobench", "center", "servotest")
 
 
 def image_info(project: Path) -> dict:
@@ -253,7 +253,7 @@ def dfu_devices(project: Path) -> dict:
 
 def flash(project: Path, image: str, sha256: str, serial: str | None) -> dict:
     if image not in IMAGES:
-        raise ValueError("Choose the bench, flight, sensor test or pyro bench image.")
+        raise ValueError("Choose the bench, flight, sensor test, pyro bench or servo centre image.")
     info = image_info(project)["images"][image]
     if info is None:
         raise ValueError("Build the firmware first.")

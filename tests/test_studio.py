@@ -249,6 +249,9 @@ class SensorTestImageTests(unittest.TestCase):
     def test_flash_accepts_the_sensor_test_image(self):
         self.assertIn("sensortest", studio.launch.IMAGES)
         self.assertIn("sensortest", studio.launch.image_info(ROOT)["images"])
+        self.assertIn("servotest", studio.launch.IMAGES)
+        self.assertIn("center", studio.launch.IMAGES)                          # the servo-centre image
+        self.assertIn("center", studio.launch.image_info(ROOT)["images"])
 
 
 class GroundLinkTests(unittest.TestCase):

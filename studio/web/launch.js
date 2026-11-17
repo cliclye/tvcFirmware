@@ -386,7 +386,21 @@ function renderVehicleResults() {
 }
 
 /* ------------------------------------------------------------------ build & flash */
-const IMAGE_NAMES = {bench: "Bench image", flight: "Flight image", sensortest: "Sensor test image", pyrobench: "Pyro bench image"};
+const IMAGE_NAMES = {bench: "Bench image", flight: "Flight image", sensortest: "Sensor test image", pyrobench: "Pyro bench image", center: "Servo centre image", servotest: "Servo test image"};
+const CENTER_STEPS = [el("strong", {text: "Servos are now held at centre:"}),
+  el("ol", {class: "steps"},
+    el("li", {text: "Unplug USB-C, wait 2 s, connect the 2S LiPo (servos need the battery, not USB)."}),
+    el("li", {text: "Lights go red, green, blue (silent: no beep). Then GREEN stays solid (holding centre) and BLUE blinks."}),
+    el("li", {text: "Every servo header is held at 1500 µs, except your two TVC servos, which use their centre from Rocket setup. A servo on any header is centred."}),
+    el("li", {text: "Fit the horns and linkages now. Unplug the battery when done."})),
+  el("p", {class: "help", text: "It never reads sensors, never arms and never moves a servo. Install the flight image again before flying."})];
+const SERVOTEST_STEPS = [el("strong", {text: "Servo test is running:"}),
+  el("ol", {class: "steps"},
+    el("li", {text: "Unplug USB-C, wait 2 s, connect the 2S LiPo (servos need the battery, not USB)."}),
+    el("li", {text: "Lights go red, green, blue (silent). Green solid + blue blinking = running. After 1 s at centre the loop starts."}),
+    el("li", {text: "Loop: X min to max 5 times, Y min to max 5 times, circle (both ways), then both diagonals. Repeats until you unplug the battery."}),
+    el("li", {text: "X sweeps use the full servo range from Rocket setup. Circle and diagonals use 70 % on each axis so the mount never goes past its hard stop."})),
+  el("p", {class: "help", text: "Watch for binding or a mount that hits its stop; unplug at once if it does. It never reads sensors and never arms. Install the flight image again before flying."})];
 const PYRO_BENCH_STEPS = [el("strong", {text: "Pyro bench test, with a test load only:"}),
   el("ol", {class: "steps"},
     el("li", {text: "On P1 and P3: an LED with a 1 kΩ resistor (or a small bulb), and a multimeter on DC volts. No igniter, no charge, no motor."}),
@@ -405,7 +419,7 @@ const SENSOR_TEST_STEPS = [el("strong", {text: "Now run the sensor test:"}),
 function renderImages() {
   const info = buildInfo; if (!info) return;
   const list = $("images"); list.replaceChildren();
-  for (const key of ["bench", "flight", "sensortest", "pyrobench"]) {
+  for (const key of ["bench", "flight", "sensortest", "pyrobench", "center", "servotest"]) {
     const image = info.images[key];
     list.append(el("div", {class: `image-row ${image && !image.stale ? "" : "stale"}`},
       el("strong", {text: IMAGE_NAMES[key]}),
@@ -463,11 +477,15 @@ async function flashImage(key) {
     $("flash-status").textContent = `Flashed and verified: ${key} image. Now unplug USB and the battery to power-cycle.`;
     $("flash-status").className = "assessment good";
     if (key === "sensortest") await confirmModal("Sensor test installed", SENSOR_TEST_STEPS, "OK");
+    if (key === "center") await confirmModal("Servo centre installed", CENTER_STEPS, "OK");
+    if (key === "servotest") await confirmModal("Servo test installed", SERVOTEST_STEPS, "OK");
   } catch (error) { $("flash-log").textContent = error.message; $("flash-status").textContent = "Flashing failed. See the log; the board stays in DFU."; throw error; }
 }
 action("flash-bench", () => flashImage("bench"));
 action("flash-flight", () => flashImage("flight"));
 action("flash-sensortest", () => flashImage("sensortest"));
+action("flash-center", () => flashImage("center"));
+action("flash-servotest", () => flashImage("servotest"));
 
 /* ------------------------------------------------------------------ live board */
 function showLivePorts(ports, current) {
@@ -997,7 +1015,8 @@ window.onTabShown = id => {
   if (id === "logs" && logData) drawLogCharts();
 };
 window.addEventListener("resize", () => { if (logData && !$("logs").hidden) drawLogCharts(); if (!$("rocket").hidden) drawSideView(); });
-(async () => { await window.studioReady; await loadRocket(); drawBubble(null, null); })();
+/* resolves once the saved state (appState) is in: live.js waits for it to restore the link choice */
+window.rocketReady = (async () => { await window.studioReady; await loadRocket(); drawBubble(null, null); })();
 
 /* ------------------------------------------------------------------ one-click install
  * Save the setup (and the tune) -> build both images -> wait for the board in DFU -> flash with
@@ -1041,6 +1060,8 @@ async function installOnBoard(source) {
   choice.append(option("sensortest", "Sensor test", "Checks every sensor (IMU, barometer, temperatures, SD card, power) and records every reading to the SD card. Never arms; servos stay still.", source === "sensortest"),
     option("bench", "Bench image (recommended for testing)", "Never arms. The gimbal follows the board by hand, so you can check the servos.", source !== "sensortest"),
     option("flight", "Flight image", benchOpen ? `Arms itself on the pad. ${benchOpen} bench check${benchOpen > 1 ? "s are" : " is"} still open.` : "Arms itself on the pad and runs TVC during boost.", false),
+    option("center", "Servo centre", "Just holds every servo at its centre, for fitting horns and linkages. No sensors, never arms, never moves.", source === "center"),
+    option("servotest", "Servo test", "Loops X sweeps, Y sweeps, a circle and diagonals until you unplug it, to check range and binding. Silent. No sensors, never arms.", source === "servotest"),
     option("pyrobench", "Pyro bench test", "For testing P1/P3 with an LED or bulb. Never arms, never flies, pyro outputs LIVE: only Studio's pyro test switches them.", source === "pyrobench"));
   const tune = el("p", {class: "help", text: `Installs: KP ${cfg.KP} · KI ${cfg.KI} · KD ${cfg.KD} · servo A ${cfg.SERVO_A_MIN_US}/${cfg.SERVO_A_CENTER_US}/${cfg.SERVO_A_MAX_US} µs · servo B ${cfg.SERVO_B_MIN_US}/${cfg.SERVO_B_CENTER_US}/${cfg.SERVO_B_MAX_US} µs · nose ${cfg.NOSE_AXIS} · LED ${cfg.LED_BRIGHTNESS_PCT} %`});
   if (!await confirmModal("Install on board", [choice, tune, el("p", {class: "help", text: "Plug the board in by USB-C. If it isn't in DFU mode yet, you'll be told how."})], "Install")) return;
@@ -1096,6 +1117,8 @@ async function installOnBoard(source) {
     renderImages(); renderChecklists();
     ui.step("flash", "done", "Installed and verified: every byte matches");
     if (image === "sensortest") ui.detail([...SENSOR_TEST_STEPS, el("details", {}, el("summary", {text: "Install log"}), el("pre", {class: "log", text: result.log}))]);
+    else if (image === "center") ui.detail([...CENTER_STEPS, el("details", {}, el("summary", {text: "Install log"}), el("pre", {class: "log", text: result.log}))]);
+    else if (image === "servotest") ui.detail([...SERVOTEST_STEPS, el("details", {}, el("summary", {text: "Install log"}), el("pre", {class: "log", text: result.log}))]);
     else if (image === "pyrobench") ui.detail([...PYRO_BENCH_STEPS, el("details", {}, el("summary", {text: "Install log"}), el("pre", {class: "log", text: result.log}))]);
     else ui.detail([el("strong", {text: "Now restart the board:"}),
       el("p", {text: "Unplug USB-C, wait 2 s, plug it back in (connect the LiPo first if servos are plugged in). At power-up the LED shows red → green → blue, then the servos sweep."}),
@@ -1109,6 +1132,8 @@ async function installOnBoard(source) {
 }
 action("install-board", () => installOnBoard("setup"));
 action("install-sensortest", () => installOnBoard("sensortest"));
+action("install-center", () => installOnBoard("center"));
+action("install-servotest", () => installOnBoard("servotest"));
 action("rocket-install", () => installOnBoard("setup"));
 action("tune-install", () => installOnBoard("tune"));
 

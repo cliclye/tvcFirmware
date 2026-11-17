@@ -17,7 +17,7 @@ const LT_KIND_NAMES = {ble: "Bluetooth", serial: "USB serial", udp: "Wi-Fi · UD
 const LT_HELP = {
   udp: "Single-board setup: the XIAO in the rocket runs DroneBridge as a Wi-Fi access point and this Mac joins its Wi-Fi. Bridge 192.168.2.1, port 14550 (Defaults fills them in).",
   tcp: "Same single-board Wi-Fi access point, over TCP: bridge 192.168.2.1, port 5760.",
-  ble: "Bluetooth LE to the DroneBridge (BLE mode). Short range, and needs the Studio app.",
+  ble: "Bluetooth LE to the DroneBridge (BLE mode). Short range, and needs the Studio app. Connects by itself: after one Connect, Studio keeps looking and links up whenever the flight computer is powered on (Disconnect turns that off).",
   serial: "A 3.3 V USB-UART on TX2/RX2 (115200 baud), or an ESP-NOW ground unit plugged in by USB if you add one later."};
 
 /* ---- settings (kept in Studio's state file: the Mac app's web view forgets local storage) ---- */
@@ -63,13 +63,15 @@ action("live-connect", async () => {
     if (LT.kind === "udp") body.listen_port = parseInt($("link-listen").value, 10);
     if (!body.host) throw new Error("Enter the bridge's address (DroneBridge: 192.168.2.1).");
   }
-  ltSave({kind: LT.kind, ...(LT.kind === "serial" || LT.kind === "ble" ? {} : {[LT.kind]: {host: body.host, port: body.port, listen_port: body.listen_port}})});
+  ltSave({kind: LT.kind, ...(LT.kind === "ble" ? {auto: true} : {}), ...(LT.kind === "serial" || LT.kind === "ble" ? {} : {[LT.kind]: {host: body.host, port: body.port, listen_port: body.listen_port}})});
   ltReset();
   liveStatus = await api("monitor/connect", body);
   ltIngest(liveStatus); ltRender(); ltPoll();
 });
 action("live-disconnect", async () => {
   clearTimeout(LT.timer);
+  if (LT.kind === "ble") ltSave({auto: false});      /* a manual Disconnect stays disconnected, also after a restart */
+  LT.wasLive = false;
   liveStatus = await api("monitor/disconnect", {});
   ltRender();
 });
@@ -116,12 +118,20 @@ async function ltPoll() {
   clearTimeout(LT.timer);
   try {
     const s = await api("monitor/status", LT.next == null ? {} : {since: LT.next});
-    liveStatus = s; ltIngest(s); ltRender();
+    liveStatus = s; ltIngest(s); ltRender(); ltAnnounce(s);
   } catch (error) { notice(error.message); LT.timer = setTimeout(ltPoll, 1000); return; }
   /* a hidden page polls slowly, just enough to keep the sidebar badge current */
   if (liveStatus.connected) LT.timer = setTimeout(ltPoll, $("live").hidden ? 1000 : LT_POLL_MS);
 }
 window.liveShown = () => { ltPoll(); };
+/* Bluetooth connects by itself: say so when the flight computer shows up or goes away */
+function ltAnnounce(s) {
+  if (!s.connected || s.transport !== "ble") { LT.wasLive = false; return; }
+  const L = s.link || {}, live = !!L.frames && L.age_s != null && L.age_s < 3;   /* 3 s: a short gap is not "lost" */
+  if (live && !LT.wasLive) notice("Flight computer connected over Bluetooth.");
+  else if (!live && LT.wasLive) notice("Bluetooth link lost. Studio keeps looking and reconnects by itself.");
+  LT.wasLive = live;
+}
 
 function ltReset() {
   LT.hist = []; LT.next = null; LT.lastMs = null; LT.evKey = LT.padKey = "";
@@ -712,9 +722,15 @@ function ltDrawAttitude() {
 /* restore the last link choice once Studio's state has loaded */
 (async () => {
   await window.studioReady;
+  try { await window.rocketReady; } catch (error) { /* carry on with defaults */ }
   ltShowKind(["ble", "serial", "udp", "tcp"].includes(ltSettings().kind) ? ltSettings().kind : "udp");
   ltShowView(ltSettings().view === "pad" ? "pad" : "dash");
   ltRenderConnect(liveStatus || {connected: false}); ltRenderClock(null);
-  try { liveStatus = await api("monitor/status", {}); ltIngest(liveStatus); ltRender(); if (liveStatus.connected) ltPoll(); }
-  catch (error) { /* the server reports problems when the page is used */ }
+  try {
+    liveStatus = await api("monitor/status", {});
+    /* Bluetooth, like earbuds: start looking for the flight computer as soon as Studio opens */
+    if (!liveStatus.connected && ltSettings().kind === "ble" && ltSettings().auto !== false)
+      liveStatus = await api("monitor/connect", {kind: "ble"});
+    ltIngest(liveStatus); ltRender(); if (liveStatus.connected) ltPoll();
+  } catch (error) { /* the server reports problems when the page is used */ }
 })();

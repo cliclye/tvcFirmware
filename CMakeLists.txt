@@ -127,6 +127,10 @@ if(CMAKE_SYSTEM_PROCESSOR STREQUAL "arm")
     easytvc_image(easytvc_flight 0 Core/Src/main.c)
     # Sensor test: reads every sensor, logs every raw reading to SD, never arms or moves a servo.
     easytvc_image(easytvc_sensortest 1 Core/Src/sensor_test.c)
+    # Servo centre: holds every servo at its centre pulse and does nothing else (fitting horns).
+    easytvc_image(easytvc_center 1 Core/Src/servo_center.c)
+    # Servo test: loops X sweeps, Y sweeps, circles and diagonals until power is removed. Silent.
+    easytvc_image(easytvc_servotest 1 Core/Src/servo_demo.c)
     # Pyro bench test: the bench image (never arms, never flies) with the pyro outputs unlocked, so
     # Studio's pyro ground test really switches P1/P3. Only ever with a test load on the terminals.
     easytvc_image(easytvc_pyrobench 1 Core/Src/main.c 1)
