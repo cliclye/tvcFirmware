@@ -7,10 +7,12 @@
  * Policy only. Pin nets exist in board_pins.h; this file still does not
  * configure or write any physical GPIO. Vendor pyro nets are untested.
  */
-/* The master pyro lock: 0 = no pyro pin is ever driven. It is 0 for every image except
- * easytvc_pyrobench (CMakeLists.txt), the bench-only image for testing the pyro channels with a
- * test load: it never arms or flies, so only Studio's pyro ground test can switch a channel. The
- * flight image unlocks only by changing this line after that test has passed. */
+/* The master pyro lock: 0 = no pyro pin is ever driven; 1 = the parachute charge really fires in
+ * flight, and Studio's pyro test / ejection test really switch P1/P3 on the ground (idle and not
+ * armed only). This one line decides it for every image except easytvc_pyrobench (CMakeLists.txt:
+ * always 1; it never arms or flies). Change it from Studio (Rocket setup -> Recovery), and only
+ * after both channels passed the LED bench test: a channel that pulses at power-up would fire the
+ * charge the moment the battery is connected. */
 #ifndef EASYTVC_PYRO_OUTPUTS_COMPILED_IN
 #define EASYTVC_PYRO_OUTPUTS_COMPILED_IN 0
 #endif

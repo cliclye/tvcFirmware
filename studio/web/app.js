@@ -3,27 +3,24 @@
 let paletteCache = null;
 function isDarkTheme() {
   const t = document.documentElement.dataset.theme;
-  return t === "dark" || t === "terminal" || (!t && window.matchMedia("(prefers-color-scheme: dark)").matches);
+  return t === "dark" || (!t && window.matchMedia("(prefers-color-scheme: dark)").matches);
 }
 /* Colours for canvas drawing, from the CSS theme tokens (cached until the theme changes). */
 function pal() {
   if (paletteCache) return paletteCache;
   const css = getComputedStyle(document.documentElement), v = n => css.getPropertyValue(`--${n}`).trim();
   const dark = isDarkTheme();
-  paletteCache = {grid: v("line-soft"), muted: v("muted"), line: v("line"), line2: dark ? "#45435e" : "#cfcbe0",
-    text: v("text"), text2: v("text-2"), hud: dark ? "rgba(29,28,39,0.9)" : "rgba(255,255,255,0.88)", fill: v("purple-pale"),
-    card: v("card"), canvas: v("canvas-bg"), badLine: dark ? "#7a3a44" : "#e7a9a9", shadow: v("shadow"),
-    sky0: dark ? "#1b1c30" : "#eef0fb", sky1: dark ? "#121118" : "#f9f8f4", purple: v("purple"), green: v("green"),
+  paletteCache = {grid: v("line-soft"), muted: v("muted"), line: v("line"), line2: dark ? "#48484a" : "#d1d1d6",
+    text: v("text"), text2: v("text-2"), hud: dark ? "rgba(28,28,30,0.88)" : "rgba(255,255,255,0.86)", fill: v("purple-pale"),
+    card: v("card"), canvas: v("canvas-bg"), badLine: dark ? "#7a2e2a" : "#ffb3ae", shadow: v("shadow"),
+    sky0: dark ? "#1a1a2e" : "#e8eefb", sky1: dark ? "#0b0b0d" : "#f7f7fa", purple: v("purple"), green: v("green"),
     series: [v("purple"), v("green"), v("amber")], dark, term: false,
     font: (px, weight = "") => `${weight} ${px}px -apple-system, BlinkMacSystemFont, sans-serif`.trim()};
-  if (document.documentElement.dataset.theme === "terminal") Object.assign(paletteCache, {
-    grid: "#1a1a1a", line: "#2a2a2a", line2: "#3a3a3a", hud: "rgba(0,0,0,0.88)", fill: "#0d0d0d", card: "#000", canvas: "#000",
-    sky0: "#050505", sky1: "#000", purple: "#ececec", green: "#3ddc84", series: ["#ececec", "#ff3b30", "#3ddc84"], badLine: "#ff3b30",
-    term: true, font: (px, weight = "") => `${weight} ${px}px "SF Mono", Menlo, monospace`.trim()});
   return paletteCache;
 }
 function applyTheme(choice) {
-  if (choice === "light" || choice === "dark" || choice === "terminal") document.documentElement.dataset.theme = choice;
+  if (choice !== "light" && choice !== "dark") choice = "system";
+  if (choice === "light" || choice === "dark") document.documentElement.dataset.theme = choice;
   else delete document.documentElement.dataset.theme;
   try { localStorage.setItem("easytvc-theme", choice); } catch (error) { /* private mode */ }
   /* The Mac app's web view forgets local storage on quit: keep the choice in Studio's state file. */
@@ -33,8 +30,8 @@ function applyTheme(choice) {
   window.dispatchEvent(new Event("easytvc-theme"));
 }
 (() => {
-  let saved = "terminal";
-  try { saved = localStorage.getItem("easytvc-theme") || "terminal"; } catch (error) { /* ignore */ }
+  let saved = "system";
+  try { saved = localStorage.getItem("easytvc-theme") || "system"; } catch (error) { /* ignore */ }
   applyTheme(saved);
   document.querySelectorAll("[data-theme-choice]").forEach(b => b.onclick = () => applyTheme(b.dataset.themeChoice));
   window.matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => { paletteCache = null; window.dispatchEvent(new Event("easytvc-theme")); });
@@ -45,7 +42,12 @@ if (token) sessionStorage.setItem("easytvc-session", token);
 history.replaceState(null, "", "/");
 let profile, rows = [], busy = false, revision = 0, runRevision = -1;
 
-function notice(message) { $("notice").textContent = message; $("notice").hidden = false; }
+let noticeTimer = 0;
+function notice(message) {
+  const box = $("notice"); box.textContent = message; box.hidden = false;
+  clearTimeout(noticeTimer); noticeTimer = setTimeout(() => { box.hidden = true; }, Math.max(6000, String(message).length * 70));
+}
+document.addEventListener("DOMContentLoaded", () => { const box = $("notice"); if (box) box.onclick = () => { box.hidden = true; }; });
 async function api(path, data) {
   const response = await fetch(`/api/${path}`, {method: data === undefined ? "GET" : "POST",
     headers: {Authorization: `Bearer ${token || ""}`, "Content-Type": "application/json"},
@@ -55,8 +57,35 @@ async function api(path, data) {
   return result;
 }
 function action(id, fn) { $(id).addEventListener("click", async () => {
-  try { await fn(); } catch (error) { notice(error.message); }
+  try { await fn(); } catch (error) { notice(error.message); reportIssue(`studio:${id}`, "error", "Studio", error.message); }
 }); }
+
+/* ---- issues & errors: one log for the board, the link and Studio itself (shown on Live) ----
+ * reportIssue: a one-off entry (repeats of the same key within a minute just count up).
+ * issueCondition: a problem that is either happening or not; it is logged when it starts and
+ * marked resolved when it clears. */
+const ISSUES = {list: [], active: new Map(), seen: new Map(), listeners: []};
+function issuesChanged() { ISSUES.listeners.forEach(fn => { try { fn(); } catch (error) { /* never loop */ } }); }
+function reportIssue(key, level, source, text) {
+  const now = Date.now(), last = ISSUES.seen.get(key);
+  if (last && last.text === text && now - last.t < 60000) { last.count++; last.t = now; issuesChanged(); return; }
+  const entry = {key, level, source, text, t: now, start: now, count: 1, active: false};
+  ISSUES.seen.set(key, entry); ISSUES.list.push(entry);
+  if (ISSUES.list.length > 300) ISSUES.list.splice(0, ISSUES.list.length - 300);
+  issuesChanged();
+}
+function issueCondition(key, on, level, source, text) {
+  const cur = ISSUES.active.get(key);
+  if (on && !cur) {
+    const entry = {key, level, source, text, t: Date.now(), start: Date.now(), count: 1, active: true};
+    ISSUES.active.set(key, entry); ISSUES.list.push(entry); issuesChanged();
+  } else if (on && cur && cur.text !== text) { cur.text = text; issuesChanged(); }
+  else if (!on && cur) { cur.active = false; cur.end = Date.now(); ISSUES.active.delete(key); issuesChanged(); }
+}
+window.addEventListener("error", e => reportIssue(`bug:${e.message}`, "bug", "Studio bug",
+  `${e.message}${e.filename ? ` (${e.filename.split("/").pop()}:${e.lineno})` : ""}`));
+window.addEventListener("unhandledrejection", e => reportIssue(`bug:${e.reason && e.reason.message || e.reason}`, "bug", "Studio bug",
+  String(e.reason && e.reason.message || e.reason)));
 function download(name, type, content) {
   const url = URL.createObjectURL(new Blob([content], {type}));
   const a = document.createElement("a"); a.href = url; a.download = name; a.click();

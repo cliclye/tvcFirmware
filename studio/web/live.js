@@ -119,7 +119,8 @@ async function ltPoll() {
   try {
     const s = await api("monitor/status", LT.next == null ? {} : {since: LT.next});
     liveStatus = s; ltIngest(s); ltRender(); ltAnnounce(s);
-  } catch (error) { notice(error.message); LT.timer = setTimeout(ltPoll, 1000); return; }
+  } catch (error) { notice(error.message); reportIssue("studio:poll", "error", "Studio", `Can't read the link from Studio's server: ${error.message}`);
+    LT.timer = setTimeout(ltPoll, 1000); return; }
   /* a hidden page polls slowly, just enough to keep the sidebar badge current */
   if (liveStatus.connected) LT.timer = setTimeout(ltPoll, $("live").hidden ? 1000 : LT_POLL_MS);
 }
@@ -143,9 +144,13 @@ function ltIngest(s) {
     LT.next = s.history_next;
   }
   for (const h of s.history || []) {
-    if (LT.lastMs != null && h.ms < LT.lastMs - 1000) { LT.hist = []; LT.maxAlt = LT.apogeeAlt = null; }   /* the board rebooted */
+    if (LT.lastMs != null && h.ms < LT.lastMs - 1000) {   /* the board rebooted */
+      LT.hist = []; LT.maxAlt = LT.apogeeAlt = null;
+      reportIssue("board:reboot", "warn", "Board", `The board restarted (its clock went from ${(LT.lastMs / 1000).toFixed(1)} s back to ${(h.ms / 1000).toFixed(1)} s). Power glitch, brown-out or a reset.`);
+    }
     LT.lastMs = h.ms; LT.hist.push(h);
-    if (h.since_launch_s != null) LT.maxAlt = Math.max(LT.maxAlt ?? h.alt_m, h.alt_m);
+    if (h.since_launch_s != null && !(LT.endedLaunch != null && Math.abs(h.ms - h.since_launch_s * 1000 - LT.endedLaunch) < 1000))
+      LT.maxAlt = Math.max(LT.maxAlt ?? h.alt_m, h.alt_m);
   }
   if (LT.lastMs == null) return;
   const cut = LT.lastMs - LT_WINDOW_S * 1000;
@@ -157,7 +162,8 @@ function ltIngest(s) {
 function ltRender() {
   const s = liveStatus; if (!s) return;
   renderLive();                       /* status tiles, bubble, nose axis, sensor test (launch.js) */
-  ltRenderLink(s); ltRenderConnect(s); ltRenderReadouts(s); ltRenderClock(s); ltRenderEvents(s); ltRenderPad(s);
+  ltRenderLink(s); ltRenderMode(s); ltRenderConnect(s); ltRenderReadouts(s); ltRenderClock(s); ltRenderEvents(s); ltRenderPad(s); ltRenderArm(s);
+  ltCheckIssues(s);
   ltRequestDraw();
   /* once per connection, on the pad: read the board's compiled-in recovery plan for the countdown */
   if (s.connected && s.idle && !LT.cfgTried) {
@@ -165,6 +171,106 @@ function ltRender() {
     api("monitor/config", {}).then(r => { LT.boardCfg = r.board; }).catch(() => { LT.cfgTried = false; });
   }
 }
+/* ---- arming from Studio (flight image, on the pad). ARM: the board still waits for the rocket to stand
+ * upright and still for 3 s; override skips that. TVC only starts when the board detects the launch.
+ * DISARM works while IDLE or ARMED; after launch the board ignores everything from the ground. ---- */
+function ltArmView(s) {
+  const t = s.latest.tlm, y = s.latest.sys, fresh = s.connected && s.age.tlm != null && s.age.tlm < 2.5;
+  const state = t ? t.state : y ? y.state : null, f = t ? t.flags : {};
+  return {fresh, state, req: !!f.arm_req, ovr: !!f.arm_ovr, armed: state === "ARMED",
+          launched: !!state && !["IDLE", "ARMED"].includes(state), flightImage: !y || y.image === "flight"};
+}
+function ltRenderArm(s) {
+  const v = ltArmView(s), box = $("arm-box"), slide = $("arm-slide");
+  let title = "—", sub = "connect to the board", tone = "";
+  if (v.launched) { title = "IN FLIGHT"; sub = "the ground can't change anything now"; tone = "armed"; }
+  else if (!v.fresh) { title = v.req || v.armed ? "ARMED?" : "—"; sub = s.connected ? "no fresh telemetry" : "connect to the board"; }
+  else if (v.armed) { title = v.ovr ? "ARMED · OVERRIDE" : "ARMED"; sub = v.ovr ? "checks skipped · TVC starts at liftoff" : "hands off · TVC starts at liftoff"; tone = "armed"; }
+  else if (v.req) { title = "ARMING…"; sub = v.ovr ? "arming now (override)" : "stand it upright and still for 3 s"; tone = "pending"; }
+  else if (!v.flightImage) { title = "SAFE"; sub = "arming only in Flight mode (power cycle the board)"; tone = "safe"; }
+  else { title = "SAFE"; sub = "slide to arm when the rocket is on the pad"; tone = "safe"; }
+  $("arm-state").textContent = title; $("arm-sub").textContent = sub;
+  box.className = `clock-arm ${tone}`;
+  const canArm = v.fresh && v.state === "IDLE" && s.idle && !v.req && v.flightImage && !LT.armBusy;
+  slide.disabled = !canArm;
+  $("arm-slide-wrap").hidden = v.req || v.armed || v.launched;
+  $("arm-slide-wrap").classList.toggle("override", $("arm-override").checked);
+  $("arm-slide-label").textContent = $("arm-override").checked ? "Slide to arm · OVERRIDE ›" : "Slide to arm ›";
+  $("arm-disarm").hidden = !(v.req || v.armed) || v.launched;
+  $("arm-override").disabled = !canArm;
+  $("arm-override").closest("label").hidden = v.req || v.armed || v.launched;
+}
+async function ltArm() {
+  const override = $("arm-override").checked;
+  if (override && !await confirmModal("Arm with override?", [
+      el("p", {text: "The board arms immediately, even if the rocket is leaning or moving, and it won't disarm if the rocket tips over."}),
+      el("p", {text: "The gyro bias is NOT re-measured on the pad: the board keeps its power-up calibration, so if it was switched on while being handled the attitude can start off wrong."}),
+      el("p", {class: "help", text: "TVC still only starts when the board detects the launch. DISARM stays available until liftoff."})], "Arm (override)")) return;
+  LT.armBusy = true;
+  try {
+    await api("monitor/arm", {override});
+    notice(override ? "Armed with override. TVC starts at liftoff. DISARM until then." : "Arm sent: stand the rocket upright and still for 3 s. DISARM to cancel.");
+  } catch (error) {
+    const m = error.message.replace(/^The board refused \w+: /, "");
+    const why = {NOT_IDLE: "the board isn't idle on the pad", NOT_FLIGHT_MODE: "the board isn't in Flight mode (power cycle it)",
+                 NOT_READY: "the board isn't ready to fly (IMU, config, SD card or recovery boot: see Issues)",
+                 GYRO_CAL: "the gyro isn't calibrated, so override can't be used: arm normally (it re-calibrates on the pad)",
+                 COMMAND: "this firmware has no arming from Studio: install the current flight image over USB-C"}[m];
+    throw new Error(why ? `Not armed: ${why}.` : error.message);
+  } finally { LT.armBusy = false; $("arm-override").checked = false; }
+}
+(() => {
+  const slide = $("arm-slide");
+  slide.addEventListener("input", () => { $("arm-slide-label").style.opacity = String(1 - slide.value / 120); });
+  const release = async () => {
+    const v = Number(slide.value);
+    slide.value = 0; $("arm-slide-label").style.opacity = "";
+    if (v < 95 || slide.disabled) return;
+    try { await ltArm(); } catch (error) { notice(error.message); reportIssue("studio:arm", "error", "Studio", error.message); }
+    if (liveStatus) ltRenderArm(liveStatus);
+  };
+  slide.addEventListener("change", release);
+  $("arm-override").addEventListener("change", () => { if (liveStatus) ltRenderArm(liveStatus); });
+})();
+action("arm-disarm", async () => {
+  await api("monitor/disarm", {});
+  notice("Disarmed. The board is safe on the pad.");
+});
+
+/* ---- board mode: one firmware, switched from here while idle (Core/Inc/run_mode.h) ---- */
+const MODE_NAMES = {flight: "Flight", bench: "Bench · follow tilt", center: "Servo centre", servotest: "Servo test"};
+function ltRenderMode(s) {
+  const y = s.connected && s.latest ? s.latest.sys : null, now = y && MODE_NAMES[y.image] ? y.image : null;
+  const idle = s.connected && !!s.idle, other = y && !now ? y.image : null;      /* sensor test / pyro bench images */
+  document.querySelectorAll("#mode-kind button").forEach(b => {
+    const m = b.dataset.mode;
+    b.classList.toggle("selected", m === now);
+    /* flight is never a button you can press: only a power cycle goes back to it */
+    b.disabled = !idle || !now || m === now || m === "flight" || LT.modeBusy;
+  });
+  $("mode-hint").textContent = !s.connected ? "Connect to switch modes."
+    : !y ? "Waiting for the board…"
+    : other ? `This board runs the ${other} image, which has no modes. Install the flight image once to get them.`
+    : !idle ? "Locked: modes change only while the board is idle on the pad."
+    : now === "flight" ? "Flight mode: it arms only after you slide to arm (then upright and still for 3 s). Pick a test mode for bench work."
+    : "Test mode: it can't arm. To fly, power-cycle the board (it always starts in Flight).";
+}
+document.querySelectorAll("#mode-kind button").forEach(b => b.onclick = async () => {
+  const mode = b.dataset.mode;
+  if (liveStatus && liveStatus.latest.sys && liveStatus.latest.sys.image === "flight" &&
+      !await confirmModal(`Switch to ${MODE_NAMES[mode]}?`, [el("p", {text:
+        mode === "bench" ? "The gimbal will follow the board's tilt. Keep fingers clear of the mount."
+        : mode === "center" ? "Both TVC servos move to their centre and hold there."
+        : "The servos start moving through the test pattern (X, Y, circle, diagonals) and keep going until you pick another mode. Keep fingers clear of the mount."}),
+        el("p", {class: "help", text: "The board can't arm in a test mode. The only way back to Flight is to power-cycle it."})], "Switch")) return;
+  LT.modeBusy = true; ltRenderMode(liveStatus);
+  try {
+    const r = await api("monitor/mode", {mode});
+    notice(`Board mode: ${MODE_NAMES[r.mode] || r.mode}.`);
+  } catch (error) { notice(error.message); }
+  finally { LT.modeBusy = false; if (liveStatus) ltRenderMode(liveStatus); }
+});
+
 const ltChip = (text, tone = "") => el("span", {class: `chip ${tone}`, text});
 function ltRenderLink(s) {
   $("live-connect").disabled = s.connected; $("live-disconnect").disabled = !s.connected;
@@ -212,6 +318,19 @@ function ltReadout(label, value, sub = "", tone = "") {
   return el("div", {class: `readout ${tone}`}, el("span", {text: label}), el("strong", {text: value}), el("small", {text: sub}));
 }
 function ltBatteryVolts(sys) { const r = ltSettings().batt_ratio; return r ? sys.batt_pin_v * r : null; }
+/* 2S LiPo state of charge from pack voltage: a resting per-cell curve (under servo load it reads low) */
+const LIPO_CELL_CURVE = [[3.30, 0], [3.50, 3], [3.68, 10], [3.74, 20], [3.77, 30], [3.80, 40], [3.83, 50],
+                         [3.87, 60], [3.92, 70], [3.98, 80], [4.06, 90], [4.20, 100]];
+function ltBatteryPercent(volts, cells = 2) {
+  const c = volts / cells, k = LIPO_CELL_CURVE;
+  if (c <= k[0][0]) return 0;
+  if (c >= k[k.length - 1][0]) return 100;
+  for (let i = 1; i < k.length; i++) if (c <= k[i][0]) {
+    const [v0, p0] = k[i - 1], [v1, p1] = k[i];
+    return Math.round(p0 + (p1 - p0) * (c - v0) / (v1 - v0));
+  }
+  return 100;
+}
 function ltRenderReadouts(s) {
   const t = s.latest.tlm, y = s.latest.sys, ageT = s.age.tlm;
   const stale = ageT == null || ageT > LT_STALE_S;
@@ -229,7 +348,7 @@ function ltRenderReadouts(s) {
   const pyro = !y ? "—" : y.continuity.map((c, i) => `P${i + 1}${c ? "●" : "○"}`).join(" ");
   const w = t ? t.gyro_dps : null, rate = w ? Math.hypot(...w) : null;
   box.replaceChildren(
-    ltReadout("State", dash(state), armed ? "ARMED · hands off the rocket" : y ? `${y.image} image${t && t.flags.tvc ? " · TVC on" : ""}` : "",
+    ltReadout("State", dash(state), armed ? "ARMED · hands off the rocket" : y ? `${MODE_NAMES[y.image] ? MODE_NAMES[y.image] + " mode" : y.image + " image"}${t && t.flags.tvc ? " · TVC on" : ""}` : "",
       armed ? "bad" : STATE_TONE[state] || ""),
     ltReadout("Altitude", t ? `${t.alt_m.toFixed(1)} m` : "—", LT.maxAlt != null ? `max ${LT.maxAlt.toFixed(1)} m` : "baro, above the pad"),
     ltReadout("Vertical speed", t ? `${t.vspeed >= 0 ? "+" : "−"}${Math.abs(t.vspeed).toFixed(1)} m/s` : "—"),
@@ -238,8 +357,9 @@ function ltRenderReadouts(s) {
       t && t.flags.accel_sat ? "warn" : ""),
     ltReadout("Rotation", w ? `${rate.toFixed(0)}°/s` : "—", w ? w.map(a => a.toFixed(0)).join(" / ") + " °/s X/Y/Z" : "", t && t.flags.gyro_sat ? "warn" : ""),
     ltReadout("Barometer", t && t.pressure_pa ? `${(t.pressure_pa / 100).toFixed(1)} hPa` : "—", t && t.baro_temp_c != null ? `${t.baro_temp_c.toFixed(1)} °C` : t ? "no barometer data" : ""),
-    !y ? ltReadout("Battery", "—") : v == null ? ltReadout("Battery", `${y.batt_pin_v.toFixed(2)} V`, "at the pin · set the divider")
-      : ltReadout("Battery", `${v.toFixed(2)} V`, v < BATT_WARN_V ? `LOW · under ${BATT_WARN_V.toFixed(1)} V` : `pin ${y.batt_pin_v.toFixed(3)} V`, v < BATT_WARN_V ? "bad" : ""),
+    !y ? ltReadout("Battery", "—") : v == null ? ltReadout("Battery", `${y.batt_pin_v.toFixed(2)} V`, "at the pin · set the divider to see %")
+      : ltReadout("Battery", `${ltBatteryPercent(v)}%`, `${v.toFixed(2)} V${v < BATT_WARN_V ? ` · LOW, under ${BATT_WARN_V.toFixed(1)} V` : " · 2S LiPo"}`,
+          v < BATT_WARN_V ? "bad" : ltBatteryPercent(v) < 30 ? "warn" : ""),
     ltReadout("Pyro", pyro, !plan.charge ? "continuity (raw)" : plan.locked ? `charge on P${plan.charge} · outputs locked` : `charge on P${plan.charge} · LIVE`,
       plan.charge && !plan.locked ? "warn" : ""));
 }
@@ -264,7 +384,12 @@ function ltSetClock(id, text, sub, tone) {
   $(id).parentElement.className = $(id).parentElement.className.replace(/ (go|soon|done|hold)$/, "") + (tone ? ` ${tone}` : "");
 }
 function ltRenderClock(s) {
-  const t = s && s.latest.tlm, fresh = !!(t && s.age.tlm <= LT_STALE_S), launched = !!(t && t.since_launch_s != null);
+  const t = s && s.latest.tlm, fresh = !!(t && s.age.tlm <= LT_STALE_S);
+  /* "End flight" clears the clock on this Mac for the launch the board reported (a new launch,
+   * or a reboot, shows again): the board itself is never told anything */
+  const launchAt = t && t.since_launch_s != null ? t.ms - t.since_launch_s * 1000 : null;
+  const launched = launchAt != null && !(LT.endedLaunch != null && Math.abs(launchAt - LT.endedLaunch) < 1000);
+  $("clock-end").hidden = !launched;
   /* T−/T+ (with the link lost: the last time the board reported, greyed) */
   if (launched) {
     $("clock-label").textContent = fresh ? "MISSION CLOCK · FROM THE BOARD" : "MISSION CLOCK · LAST REPORT (LINK LOST)";
@@ -314,6 +439,14 @@ action("count-start", () => {
   ltRenderClock(liveStatus);
 });
 action("count-stop", ltStopCount);
+action("clock-end", () => {
+  const t = liveStatus && liveStatus.latest.tlm;
+  if (t && t.since_launch_s != null) LT.endedLaunch = t.ms - t.since_launch_s * 1000;
+  LT.maxAlt = LT.apogeeAlt = null;
+  if (LT.countEnd) ltStopCount();
+  ltRenderClock(liveStatus); ltRenderReadouts(liveStatus);
+  notice("Flight ended on this Mac: mission clock reset. The rocket was not sent anything; the recording keeps running.");
+});
 action("batt-cal", async () => {
   const y = liveStatus && liveStatus.latest.sys;
   if (!y) throw new Error("Connect first: the battery reading comes in the 1 Hz SYS frame.");
@@ -337,6 +470,13 @@ function ltRenderEvents(s) {
   const key = events.length ? `${events.length}:${events[0].ms}:${events[0].text}` : "none";
   if (key === LT.evKey) return;
   LT.evKey = key;
+  LT.evSeen = LT.evSeen || new Set();
+  for (const e of events) {
+    const id = `${e.ms}:${e.text}`;
+    if (LT.evSeen.has(id)) continue;
+    LT.evSeen.add(id);
+    if (/FAULT|LOST|MISSING|RECOVERY|FAIL|ERROR/.test(e.text)) reportIssue(`evt:${id}`, "error", "Board event", `${e.text.replace(/_/g, " ")} (board time ${(e.ms / 1000).toFixed(2)} s)`);
+  }
   $("evt-count").textContent = String(events.length);
   $("tlm-events").replaceChildren(...(events.length ? events.map(e => el("li", {class: /FAULT|LOST|MISSING|RECOVERY/.test(e.text) ? "bad" : ""},
       el("time", {text: new Date(e.host * 1000).toLocaleTimeString()}), el("span", {class: "evt-board", text: `${(e.ms / 1000).toFixed(2)} s`}),
@@ -351,6 +491,8 @@ function ltRenderPad(s) {
   $("pad-lock").className = `chip ${!s.connected ? "" : idle ? "good" : "bad"}`;
   for (const id of ["pad-status", "pad-config", "pad-download", "pad-beep", "bs-load-board", "bs-send", "bs-reset", "pt-start", "trim-board"])
     $(id).disabled = !idle || running;
+  $("pt-eject").disabled = !idle || running || !boardPyroLive();
+  $("pt-eject-note").textContent = !s.connected ? "" : !boardPyroLive() ? "Locked in this board's firmware: nothing would fire." : !idle ? "Only while idle." : "Outputs LIVE on this board.";
   $("bs-chip").textContent = !s.connected ? "not connected" : !idle ? "locked · not IDLE" : LT.boardCfg && LT.boardCfg.RADIO_SETTINGS ? "board uses radio settings" : "board uses installed settings";
   $("bs-chip").className = `chip ${idle ? (LT.boardCfg && LT.boardCfg.RADIO_SETTINGS ? "warn" : "good") : ""}`;
   $("pt-chip").textContent = !s.connected ? "not connected" : !idle ? "locked · not IDLE" : boardPyroLive() ? "outputs LIVE" : "outputs locked";
@@ -484,10 +626,15 @@ action("trim-save", async () => {
   /* the trim is relative to the centre compiled into the board, which may differ from Rocket setup */
   const board = (await api("monitor/config", {})).board, trim = [...GIM.trim];
   const next = ["A", "B"].map((k, n) => board[`SERVO_${k}_CENTER_US`] + trim[n]);
-  const rows = ["A", "B"].map((k, n) => el("li", {text: `Servo ${k}: centre ${board[`SERVO_${k}_CENTER_US`]} → ${next[n]} µs (${trim[n] >= 0 ? "+" : ""}${trim[n]})`}));
+  /* the endpoints move with the centre, so the travel stays equal both ways around the real centre */
+  const clampUs = v => Math.max(900, Math.min(2100, v));
+  const ends = ["A", "B"].map((k, n) => [clampUs(board[`SERVO_${k}_MIN_US`] + trim[n]), clampUs(board[`SERVO_${k}_MAX_US`] + trim[n])]);
+  const rows = ["A", "B"].map((k, n) => el("li", {text: `Servo ${k}: centre ${board[`SERVO_${k}_CENTER_US`]} → ${next[n]} µs (${trim[n] >= 0 ? "+" : ""}${trim[n]}), endpoints ${ends[n][0]}–${ends[n][1]} µs`}));
   if (!await confirmModal("Save the trim to Rocket setup?", [el("ul", {}, ...rows),
-      el("p", {text: "Rocket setup gets the new centres. The board keeps flying its compiled-in centres until you build and install over USB-C."})], "Save")) return;
-  ["A", "B"].forEach((k, n) => { cfg[`SERVO_${k}_CENTER_US`] = next[n]; });
+      el("p", {text: "Rocket setup gets the new centres, and both endpoints move by the same amount so the mount swings equally each way. The board keeps flying its compiled-in values until you build and install over USB-C."})], "Save")) return;
+  ["A", "B"].forEach((k, n) => {
+    cfg[`SERVO_${k}_CENTER_US`] = next[n]; cfg[`SERVO_${k}_MIN_US`] = ends[n][0]; cfg[`SERVO_${k}_MAX_US`] = ends[n][1];
+  });
   renderRocket(); cfgChanged();
   notice(`Trim saved to Rocket setup (A ${next[0]} µs, B ${next[1]} µs). Save, build and install over USB-C to fly it.`);
 });
@@ -598,6 +745,36 @@ action("pt-start", async () => {
     ? `Test ran on P${channel} (${result.pulse_ms} ms), but the outputs are locked in the firmware, so the pin stayed off: the LED should NOT have lit. That's the expected result for the locked image.`
     : `P${channel} was switched on for ${result.pulse_ms} ms: the test LED should have lit once. If it didn't, check the wiring before going further.`}));
 });
+/* Parachute ejection test: the configured charge channel, the flight pulse length, a real charge. */
+action("pt-eject", async () => {
+  const c = LT.boardCfg || cfg || {}, channel = Number(c.PYRO_CHUTE_CHANNEL) || 0;
+  const ms = Math.max(20, Math.min(1000, Number(c.PYRO_FIRE_MS) || 1000));
+  if (!channel) throw new Error("No parachute charge is set on a pyro terminal (Rocket setup → Board outputs).");
+  if (!boardPyroLive()) throw new Error("The pyro outputs are locked in the firmware on this board, so nothing would fire. Unlock them in Rocket setup → Recovery, then install on board.");
+  const y = liveStatus && liveStatus.latest && liveStatus.latest.sys;
+  const motor = el("input", {type: "checkbox"}), clear = el("input", {type: "checkbox"}), held = el("input", {type: "checkbox"});
+  if (!await confirmModal(`Fire the parachute charge on P${channel}?`, [
+      el("p", {class: "warn-text", text: `This fires the real ejection charge: P${channel} switches on for ${ms} ms, as in flight. The nose and parachute will come out with force.`}),
+      el("label", {class: "check"}, motor, " There is NO motor in the rocket."),
+      el("label", {class: "check"}, held, " The rocket is held down or lying secured, with the nose pointing at open space."),
+      el("label", {class: "check"}, clear, " Nobody is in front of the nose or leaning over the rocket, and everyone nearby knows it's about to fire."),
+      ...(y && y.image === "flight" ? [el("p", {class: "help", text: "The board is in Flight mode: if it stands upright and still it arms, and then the test is refused. Pick a test mode in Board mode first."})] : [])], "Arm ejection test")) return;
+  if (!motor.checked || !held.checked || !clear.checked) throw new Error("Tick all three boxes to run the ejection test.");
+  const armed = await api("monitor/pyro/arm", {channel});
+  if (armed.locked) throw new Error("The board says its pyro outputs are locked: nothing would fire.");
+  const cont = armed.continuity.map((k, i) => `P${i + 1} ${k ? "●" : "○"}`).join("  ");
+  if (!await confirmModal(`FIRE the charge on P${channel} now?`, [
+      el("p", {text: `Armed for P${channel} with code ${armed.code}: good for 10 s, one pulse. Call it out, then fire.`}),
+      el("p", {class: "help", text: `Continuity now: ${cont} (raw levels).`})], "FIRE")) return;
+  let result;
+  try { result = await api("monitor/pyro/fire", {channel, code: armed.code, pulse_ms: ms}); }
+  catch (error) {
+    if (/No reply/.test(error.message)) throw new Error(`No reply from the board: the charge may or may not have fired (the board never repeats it). Treat it as live, and look for PYRO_TEST_P${channel} in Events.`);
+    throw error;
+  }
+  $("pt-result").replaceChildren(el("div", {class: "assessment good", text:
+    `P${channel} was switched on for ${result.pulse_ms} ms. If the charge did not fire, treat it as live: wait a minute, disconnect the battery, then check the igniter and wiring.`}));
+});
 action("pad-beep", async () => { await api("monitor/beep", {}); notice("The board is cycling red, green and blue and beeping for 2 seconds."); });
 
 /* ---- canvases: at most every LT_DRAW_MS, only while the page shows ---- */
@@ -615,7 +792,7 @@ function ltServoFraction(n, pulse) {
   /* inverse of EasyTVC_ServoPulse, with the saved servo calibration */
   if (!cfg) return 0;
   const k = n ? "B" : "A", c = cfg[`SERVO_${k}_CENTER_US`];
-  const span = pulse >= c ? cfg[`SERVO_${k}_MAX_US`] - c : c - cfg[`SERVO_${k}_MIN_US`];
+  const span = Math.min(cfg[`SERVO_${k}_MAX_US`] - c, c - cfg[`SERVO_${k}_MIN_US`]);   /* equal travel both ways */
   return cfg[`SERVO_${k}_DIRECTION`] * (pulse - c) / Math.max(1, span);
 }
 const LT_PLOTS = ["plot-alt", "plot-vs", "plot-acc", "plot-gyro", "plot-att", "plot-baro", "plot-tvca", "plot-tvcb"];
@@ -667,7 +844,7 @@ function ltDrawAttitude() {
   if (!model || !vehicle) { ctx.fillText("Set up the rocket in Design → Rocket setup to see it here.", 14, 22); return; }
   let q = t ? t.q : [1, 0, 0, 0];
   const n = Math.hypot(...q) || 1; q = q.map(x => x / n);
-  const L = model.length_mm / 1000, dist = L * 2.4;
+  const L = model.length_mm / 1000, dist = L * 2.4 / (LT.zoom || 1);
   const eye = [Math.cos(LT.pitch) * Math.cos(LT.yaw) * dist, Math.cos(LT.pitch) * Math.sin(LT.yaw) * dist, Math.sin(LT.pitch) * dist];
   const f = unit3(sub3([0, 0, 0], eye)), r = unit3(cross3(f, [0, 0, 1])), u = cross3(r, f);
   const F = Math.min(W, Hh) / (2 * Math.tan(0.45));
@@ -717,6 +894,16 @@ function ltDrawAttitude() {
   });
   canvas.addEventListener("pointerup", () => { LT.drag = null; });
   window.addEventListener("resize", ltRequestDraw);
+  /* zoom: scroll wheel / two-finger scroll, trackpad pinch, the + / − buttons; double-click resets the view */
+  const zoomTo = z => { LT.zoom = Math.max(0.4, Math.min(8, z)); $("att-zoom-label").textContent = `${LT.zoom.toFixed(1)}×`; ltRequestDraw(); };
+  canvas.addEventListener("wheel", e => { e.preventDefault(); zoomTo((LT.zoom || 1) * Math.exp(-e.deltaY * (e.ctrlKey ? 0.01 : 0.002))); }, {passive: false});
+  let pinch0 = 1;
+  canvas.addEventListener("gesturestart", e => { e.preventDefault(); pinch0 = LT.zoom || 1; });
+  canvas.addEventListener("gesturechange", e => { e.preventDefault(); zoomTo(pinch0 * e.scale); });
+  canvas.addEventListener("dblclick", () => { LT.yaw = -0.9; LT.pitch = 0.3; zoomTo(1); });
+  $("att-zoom-in").onclick = () => zoomTo((LT.zoom || 1) * 1.25);
+  $("att-zoom-out").onclick = () => zoomTo((LT.zoom || 1) / 1.25);
+  $("att-zoom-label").onclick = () => { LT.yaw = -0.9; LT.pitch = 0.3; zoomTo(1); };
 })();
 
 /* restore the last link choice once Studio's state has loaded */
@@ -725,7 +912,7 @@ function ltDrawAttitude() {
   try { await window.rocketReady; } catch (error) { /* carry on with defaults */ }
   ltShowKind(["ble", "serial", "udp", "tcp"].includes(ltSettings().kind) ? ltSettings().kind : "udp");
   ltShowView(ltSettings().view === "pad" ? "pad" : "dash");
-  ltRenderConnect(liveStatus || {connected: false}); ltRenderClock(null);
+  ltRenderConnect(liveStatus || {connected: false}); ltRenderMode(liveStatus || {connected: false}); ltRenderClock(null);
   try {
     liveStatus = await api("monitor/status", {});
     /* Bluetooth, like earbuds: start looking for the flight computer as soon as Studio opens */
@@ -734,3 +921,67 @@ function ltDrawAttitude() {
     ltIngest(liveStatus); ltRender(); if (liveStatus.connected) ltPoll();
   } catch (error) { /* the server reports problems when the page is used */ }
 })();
+
+/* ---- issues & errors (log kept in app.js: reportIssue / issueCondition) ---- */
+const SYS_ERROR_TEXT = {
+  imu_fail: ["error", "IMU (BMI088) not responding"], baro_stale: ["warn", "Barometer data is stale"],
+  sd_missing: ["warn", "No SD card: this flight would not be logged"], config_bad: ["error", "The board rejected its configuration"],
+  recovery: ["error", "Recovery boot: the board restarted unexpectedly (charges stay safe, servo opens)"], fault: ["error", "Board reports a fault"],
+  sd_errors: ["warn", "SD card write errors"], sd_full: ["warn", "SD card is full"],
+  link_drops: ["warn", "The board dropped ground-link frames (its radio buffer overflowed)"], late_ticks: ["warn", "Control loop running late (missed 200 Hz ticks)"]};
+function ltCheckIssues(s) {
+  const L = s.link || {}, t = s.latest.tlm, y = s.latest.sys, on = !!s.connected;
+  const fresh = on && t && s.age.tlm != null && s.age.tlm <= LT_STALE_S;
+  issueCondition("link:stale", on && !!L.frames && !!L.stale, "warn", "Link", `Link lost: nothing from the rocket for ${L.age_s != null ? L.age_s.toFixed(1) : "?"} s (out of range, or the board is off)`);
+  issueCondition("link:loss", on && !L.stale && L.frames > 50 && L.loss_pct > 20, "warn", "Link", `High packet loss: ${(L.loss_pct || 0).toFixed(0)} % of frames missing`);
+  issueCondition("link:rssi", on && s.ble && s.ble.state === "connected" && s.ble.rssi != null && s.ble.rssi < -88, "warn", "Link",
+    `Weak Bluetooth signal (${s.ble && s.ble.rssi} dBm): check the XIAO's antenna, or move closer`);
+  const bleBad = on && s.ble && ["bluetooth_off", "unsupported", "not_allowed", "no_relay", "wrong_device"].includes(s.ble.state);
+  issueCondition("link:ble", bleBad, "error", "Link", bleBad ? (BLE_TEXT[s.ble.state] || [s.ble.state])[0] : "");
+  if (L.bad > (LT.lastBad ?? L.bad)) reportIssue("link:damaged", "info", "Link", "Damaged frames received (checksum failed, dropped)");
+  LT.lastBad = on ? L.bad : undefined;
+  const f = fresh ? t.flags : {};
+  issueCondition("tlm:imu", fresh && !f.imu_ok, "error", "Board", "IMU reading failed");
+  issueCondition("tlm:baro", fresh && !f.baro_ok, "warn", "Board", "Barometer not updating: altitude and vertical speed are frozen");
+  issueCondition("tlm:gyrocal", fresh && !f.gyro_cal && t.state === "IDLE", "warn", "Board",
+    "Gyro not calibrated: the board was moving when it powered up. It calibrates again when it arms; firmware older than today also freezes tilt and altitude at 0 until then (power-cycle it while it's still)");
+  issueCondition("tlm:accsat", fresh && !!f.accel_sat, "warn", "Board", "Accelerometer saturated (over its range)");
+  issueCondition("tlm:gyrosat", fresh && !!f.gyro_sat, "warn", "Board", "Gyro saturated (spinning faster than its range)");
+  issueCondition("tlm:ctrl", fresh && !!f.ctrl_fault, "error", "Board", "TVC lost its sensor data: gimbal centred until it comes back (TVC stays on)");
+  issueCondition("tlm:state", fresh && t.state === "FAULT", "error", "Board", "Flight state FAULT");
+  const ySys = on && y && s.age.sys != null && s.age.sys < 5;
+  for (const [k, [level, text]] of Object.entries(SYS_ERROR_TEXT)) issueCondition(`sys:${k}`, ySys && !!(y.errors || {})[k], level, "Board", text);
+  const v = ySys ? ltBatteryVolts(y) : null;
+  issueCondition("sys:batt", v != null && v < BATT_WARN_V, "error", "Board", `Battery low: ${v != null ? v.toFixed(2) : "?"} V`);
+}
+const ISS_ICON = {error: "●", bug: "◆", warn: "▲", info: "○"};
+function ltRenderIssues() {
+  const list = ISSUES.list.slice().reverse();
+  const nActive = ISSUES.list.filter(e => e.active).length;
+  $("iss-count").textContent = nActive ? `${nActive} active` : list.length ? `${list.length} logged` : "none";
+  $("iss-count").className = `chip ${ISSUES.list.some(e => e.active && (e.level === "error" || e.level === "bug")) ? "bad" : nActive ? "warn" : list.length ? "" : "good"}`;
+  const badge = $("iss-badge"); badge.hidden = !nActive; badge.textContent = String(nActive);
+  badge.classList.toggle("warn", !ISSUES.list.some(e => e.active && (e.level === "error" || e.level === "bug")));
+  $("iss-list").replaceChildren(...(list.length ? list.map(e => el("li", {class: `iss ${e.level} ${e.active ? "active" : "past"}`},
+      el("i", {class: "iss-dot", text: ISS_ICON[e.level] || "●"}),
+      el("div", {}, el("strong", {text: e.text + (e.count > 1 ? ` ×${e.count}` : "")}),
+        el("small", {text: `${e.source} · ${new Date(e.start).toLocaleTimeString()}${e.active ? " · now" : e.end ? ` · resolved ${new Date(e.end).toLocaleTimeString()}` : ""}`}))))
+    : [el("li", {}, el("span", {class: "help-inline", text: "No problems seen."}))]));
+}
+ISSUES.listeners.push(ltRenderIssues);
+action("iss-clear", () => {
+  ISSUES.list = ISSUES.list.filter(e => e.active); ISSUES.seen.clear(); ltRenderIssues();
+});
+ltRenderIssues();
+
+/* ---- full-screen flight dashboard: only the dashboard, nothing to mis-click ---- */
+function ltFullscreen(on) {
+  document.body.classList.toggle("live-fs", on);
+  $("live-fs-label").textContent = on ? "Exit full screen" : "Full screen";
+  if (on) { ltShowView("dash"); try { document.documentElement.requestFullscreen && document.documentElement.requestFullscreen().catch(() => {}); } catch (error) { /* the window still fills */ } }
+  else if (document.fullscreenElement) { try { document.exitFullscreen(); } catch (error) { /* ignore */ } }
+  setTimeout(ltRequestDraw, 50);
+}
+$("live-fs").onclick = () => ltFullscreen(!document.body.classList.contains("live-fs"));
+document.addEventListener("keydown", e => { if (e.key === "Escape" && document.body.classList.contains("live-fs")) ltFullscreen(false); });
+document.addEventListener("fullscreenchange", () => { if (!document.fullscreenElement && document.body.classList.contains("live-fs")) ltFullscreen(false); });

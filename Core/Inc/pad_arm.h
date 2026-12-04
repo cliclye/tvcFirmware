@@ -31,6 +31,9 @@ typedef struct {
     bool filter_ready;
     float accel_lp[3];
     float gyro_lp;
+    /* Ground override: arm without the upright/still hold (and no tip-over disarm while armed).
+     * The gyro bias is NOT re-taken: the power-up calibration stays in use. */
+    bool forced;
 } EasyTVCPadArm;
 
 void EasyTVC_PadArmInit(EasyTVCPadArm *pad);

@@ -41,8 +41,9 @@ Integration is withheld when it would worsen amplitude or slew saturation.
 Servo reversal/endpoints are independent per axis. The model assumes correct
 physical direction; a profile cannot establish that direction experimentally.
 
-Invalid settings/data, repeated/backward/stale samples, excessive boost tilt, or
-physical arm loss during boost latch a fault and return neutral pulse requests.
+TVC runs from launch until LANDED. Repeated/backward/stale samples hold the last command for
+EASYTVC_CONTROL_HOLD_MS, then centre, and steering resumes when good samples return (nothing latches).
+Past MAX_TILT_DEG it keeps steering and only reports `over_tilt`.
 An MCU hang needs independent watchdog/PWM timeout protection in the adapter.
 Fault reset must be an explicit disarmed operation.
 

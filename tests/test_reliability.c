@@ -54,12 +54,13 @@ static void controller_faults_and_axes(void)
     assert(!out.fault && out.enabled && out.command[0] == first);
     out = EasyTVC_ControllerStep(&c, &s, &q, 15, 15, 0.005f, true, true, true);   /* samples are back */
     assert(!out.fault && out.enabled && out.command[0] < 0);
-    /* ... but a problem that lasts EASYTVC_CONTROL_HOLD_MS latches, and faults do not silently clear */
+    /* a problem that lasts EASYTVC_CONTROL_HOLD_MS centres the gimbal (reported as a fault) but TVC
+     * stays on, and steering resumes the moment samples are back: nothing latches in flight */
     for (uint32_t t = 20; t <= 20 + EASYTVC_CONTROL_HOLD_MS; t += 5)
         out = EasyTVC_ControllerStep(&c, &s, &q, t, 15, 0.005f, true, true, true);
-    assert(out.fault && !out.enabled && out.pulse_us[0] == 1500);
+    assert(out.fault && out.enabled && out.command[0] == 0.0f && out.pulse_us[0] == 1500);
     out = EasyTVC_ControllerStep(&c, &s, &q, 200, 200, 0.005f, true, true, true);
-    assert(out.fault && !out.enabled);
+    assert(!out.fault && out.enabled && out.command[0] < 0);
     EasyTVC_ControllerReset(&c);
     q = (EasyTVCQuaternion){.w = cosf(0.5f), .z = sinf(0.5f)};
     out = EasyTVC_ControllerStep(&c, &s, &q, 0, 0, 0.005f, true, true, true);
@@ -67,18 +68,23 @@ static void controller_faults_and_axes(void)
     out = EasyTVC_ControllerStep(&c, &s, &q, 5, 5, 0.005f, true, false, true);
     assert(out.fault && !out.enabled);
     EasyTVC_ControllerReset(&c);
-    q = (EasyTVCQuaternion){.w = cosf(0.4f), .y = sinf(0.4f)};
-    assert(EasyTVC_ControllerStep(&c, &s, &q, 0, 0, 0.005f, true, true, true).fault);
+    q = (EasyTVCQuaternion){.w = cosf(0.4f), .y = sinf(0.4f)};   /* 46 deg: past the tilt limit */
+    out = EasyTVC_ControllerStep(&c, &s, &q, 0, 0, 0.005f, true, true, true);
+    assert(out.over_tilt && !out.fault && out.enabled && out.command[1] != 0.0f);   /* keeps steering */
     EasyTVC_ControllerReset(&c);
     q = (EasyTVCQuaternion){.w = 1};
     assert(!EasyTVC_ControllerStep(&c, &s, &q, 30, 0, 0.005f, true, true, true).fault);   /* stale: held */
-    assert(EasyTVC_ControllerStep(&c, &s, &q, 30 + EASYTVC_CONTROL_HOLD_MS, 0, 0.005f, true, true, true).fault);
+    out = EasyTVC_ControllerStep(&c, &s, &q, 30 + EASYTVC_CONTROL_HOLD_MS, 0, 0.005f, true, true, true);
+    assert(out.fault && out.enabled);   /* centred, still on */
     EasyTVC_ControllerReset(&c);
     assert(!EasyTVC_ControllerStep(&c, &s, &q, UINT32_MAX - 2, UINT32_MAX - 2,
         0.005f, true, true, true).fault);
     assert(!EasyTVC_ControllerStep(&c, &s, &q, 2, 2, 0.005f, true, true, true).fault);
-    q.w = NAN;
-    assert(EasyTVC_ControllerStep(&c, &s, &q, 7, 7, 0.005f, true, true, true).fault);
+    q.w = NAN;   /* garbage attitude: hold, then centre, never latched */
+    assert(!EasyTVC_ControllerStep(&c, &s, &q, 7, 7, 0.005f, true, true, true).fault);
+    assert(EasyTVC_ControllerStep(&c, &s, &q, 7 + EASYTVC_CONTROL_HOLD_MS, 7 + EASYTVC_CONTROL_HOLD_MS, 0.005f, true, true, true).fault);
+    q.w = 1.0f;
+    assert(!EasyTVC_ControllerStep(&c, &s, &q, 12 + EASYTVC_CONTROL_HOLD_MS, 12 + EASYTVC_CONTROL_HOLD_MS, 0.005f, true, true, true).fault);
 }
 
 static void pid_saturation_and_invalid(void)

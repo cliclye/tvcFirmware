@@ -304,12 +304,26 @@ class GroundLinkTests(unittest.TestCase):
                 mon.pyro_arm(2)                                    # P2: never
             mon.beep()
             self.assertEqual(board.beeps, 1)
+            # run modes: out of flight and between test modes, never back into flight over the link
+            self.assertEqual(mon.mode(), {"mode": "flight", "boot": "flight"})
+            self.assertEqual(mon.mode("servotest")["mode"], "servotest")
+            self.assertEqual(mon.mode("center")["mode"], "center")
+            self.assertEqual(mon.mode("bench")["mode"], "bench")
+            with self.assertRaises(ValueError):
+                mon.mode("flight")                                 # refused in Studio before anything is sent
+            with self.assertRaises(ValueError):
+                mon.request("MODE", "0")                           # ...and by the board: POWER_CYCLE
+            with self.assertRaises(ValueError):
+                mon.mode("sensortest")
+            self.assertEqual(mon.mode()["mode"], "bench")
+            self.assertEqual(self.g.IMAGE_NAMES[4:], ("center", "servotest"))
             # out of range values are refused before anything is sent
             with self.assertRaises(ValueError):
                 self.g.Monitor().send_settings({n: 0 for n, _ in self.g.TUNABLE_FIELDS[:3]})
             # not IDLE: all of these are blocked in Studio (and the board ignores them)
             mon.latest["tlm"], mon.updated["tlm"] = {"state": "ARMED"}, _t.monotonic()
-            for call in (lambda: mon.send_settings(values), mon.reset_settings, lambda: mon.pyro_arm(1), mon.beep):
+            for call in (lambda: mon.send_settings(values), mon.reset_settings, lambda: mon.pyro_arm(1), mon.beep,
+                         lambda: mon.mode("bench"), mon.mode):
                 with self.assertRaises(ValueError):
                     call()
         finally:
@@ -370,7 +384,17 @@ class GroundLinkTests(unittest.TestCase):
             launch.config_path(project).write_text(launch.config_path(ROOT).read_text())
             saved = launch.write_config(project, {**config, "PYRO_CHUTE_CHANNEL": 3, "PYRO_CHUTE_DELAY_MS": 1500, "PYRO_FIRE_MS": 800})
             self.assertEqual(launch.read_config(project), saved)
-        self.assertFalse(launch.pyro_outputs_compiled_in(ROOT))     # the master lock stays as it is
+        with tempfile.TemporaryDirectory() as tmp:                   # the master lock: one line, flipped only on request
+            project = Path(tmp)
+            (project / "Core" / "Inc").mkdir(parents=True)
+            safety = project / "Core" / "Inc" / "easytvc_safety.h"
+            safety.write_text((ROOT / "Core" / "Inc" / "easytvc_safety.h").read_text())
+            self.assertTrue(launch.set_pyro_outputs(project, True))
+            self.assertTrue(launch.pyro_outputs_compiled_in(project))
+            self.assertEqual(safety.read_text().count("#define EASYTVC_PYRO_OUTPUTS_COMPILED_IN 1"), 1)
+            self.assertFalse(launch.set_pyro_outputs(project, False))
+            self.assertEqual(safety.read_text(), (ROOT / "Core" / "Inc" / "easytvc_safety.h").read_text().replace(
+                "#define EASYTVC_PYRO_OUTPUTS_COMPILED_IN 1", "#define EASYTVC_PYRO_OUTPUTS_COMPILED_IN 0"))
         # the board's CFG reply: the lock is reported but isn't a setting to compare
         values = [0] * len(self.g.CFG_FIELDS)
         values[[n for n, _ in self.g.CFG_FIELDS].index("NOSE_AXIS")] = 1
@@ -660,7 +684,7 @@ class StudioTests(unittest.TestCase):
         self.assertTrue(windy["metrics"]["fault"])
         self.assertTrue(all(math.isfinite(value) for row in windy["rows"] for value in row))
         fault_rows = [r for r in windy["rows"] if r[8]]
-        self.assertTrue(all(row[3] == row[4] == 0 for row in fault_rows))
+        self.assertTrue(any(row[3] or row[4] for row in fault_rows))   # past the tilt limit TVC keeps steering
 
     def test_weather_never_assumes_validation(self):
         p = studio.defaults()

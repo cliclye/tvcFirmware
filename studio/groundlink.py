@@ -38,7 +38,7 @@ STALE_S = 1.0
 HISTORY = 900          # TLM rows kept (>= 30 s at 20 Hz, 90 s at 10 Hz)
 
 TLM_FLAGS = ("imu_ok", "baro_ok", "gyro_cal", "accel_sat", "gyro_sat", "tvc", "ctrl_fault", "chute", "armed", "recovery",
-             "servo_test")
+             "servo_test", "arm_req", "arm_ovr")
 SYS_ERRORS = ("imu_fail", "baro_stale", "sd_missing", "config_bad", "recovery", "fault", "sd_errors", "sd_full",
               "link_drops", "late_ticks")
 SENSOR_CHECKS = ("accel_id", "gyro_id", "baro_id", "accel_1g", "gyro_still", "imu_alive", "imu_rate", "pressure",
@@ -58,6 +58,10 @@ CFG_FIELDS = (("KP", "m"), ("KI", "m"), ("KD", "m"), ("INTEGRATOR_LIMIT", "m"), 
               ("RADIO_SETTINGS", ""))             # 1: settings sent over the link are in use, not a setting
 CFG_FIELDS_V1 = 32   # firmware 0.3 sent only the first 32
 CFG_FIELD_COUNTS = (32, 36, 39)                    # 0.3, 0.4 (pyro), 0.5 (altitude trigger, link settings)
+
+# SYS `image` (what the board is doing now) and the run modes MODE switches between (Core/Inc/run_mode.h)
+IMAGE_NAMES = ("flight", "bench", "sensortest", "pyrobench", "center", "servotest")
+RUN_MODES = ("flight", "bench", "center", "servotest")
 
 # Settings that can be sent over the link (Core/Inc/tunables.h, same order): (name, scale on the wire)
 TUNABLE_FIELDS = (("KP", 1000), ("KI", 1000), ("KD", 1000), ("INTEGRATOR_LIMIT", 1000), ("OUTPUT_RATE_LIMIT", 1000),
@@ -123,7 +127,7 @@ def parse_message(ident: str, payload: str):
         if ident == "SYS":
             v = _ints(payload, 23)
             errors = {n: bool(v[22] >> i & 1) for i, n in enumerate(SYS_ERRORS)}
-            return "sys", {"ms": v[0], "image": ("flight", "bench", "sensortest", "pyrobench")[v[1]] if 0 <= v[1] < 4 else str(v[1]),
+            return "sys", {"ms": v[0], "image": IMAGE_NAMES[v[1]] if 0 <= v[1] < len(IMAGE_NAMES) else str(v[1]),
                            "state": STATES[v[2]] if 0 <= v[2] < 8 else str(v[2]), "state_id": v[2], "armed": v[3],
                            "chute": v[4], "batt_pin_v": v[5] / 1000, "vdda_v": v[6] / 1000,
                            "continuity": [bool(v[7] >> i & 1) for i in range(3)], "pyro_armed": v[8], "pyro_fired": v[9],
@@ -612,8 +616,22 @@ class Monitor:
                  and now - self.updated[kind] <= 2.5]
         return bool(fresh) and all(state == "IDLE" for state in fresh)
 
+    def board_on_pad(self):
+        """True if the board recently reported IDLE or ARMED (not launched) and nothing says otherwise."""
+        now = time.monotonic()
+        fresh = [self.latest[kind]["state"] for kind in ("sys", "tlm")
+                 if self.latest.get(kind) is not None and self.updated.get(kind) is not None
+                 and now - self.updated[kind] <= 2.5]
+        return bool(fresh) and all(state in ("IDLE", "ARMED") for state in fresh)
+
     def request(self, command: str, payload: str = "-", timeout: float = 2.5, retries: int = 2):
-        if command not in ALWAYS_ALLOWED:
+        if command == "DISARM":
+            with self.lock:
+                on_pad = self.board_on_pad()
+            if not on_pad:
+                raise ValueError("Blocked: the board isn't reporting IDLE or ARMED on the pad. "
+                                 "After launch nothing can be sent.")
+        elif command not in ALWAYS_ALLOWED:
             with self.lock:
                 idle = self.board_idle()
             if not idle:
@@ -667,6 +685,19 @@ class Monitor:
         return {name: int(x) / scale for (name, scale), x in zip(TUNABLE_FIELDS, reply.split(","))}
 
     # -- pyro channel ground test (IDLE + not armed only; a test load, never a charge)
+    # -- arming from the ground (flight image, on the pad). The board still needs the rocket upright and
+    #    still for ARM_HOLD_MS unless override; TVC starts only when it detects the launch.
+    def arm(self, override: bool = False) -> dict:
+        if not isinstance(override, bool):
+            raise ValueError("override is true or false.")
+        req, ovr = (int(x) for x in self.request("ARMOVR" if override else "ARM", "-", retries=1).split(","))
+        return {"arm_req": bool(req), "arm_ovr": bool(ovr)}
+
+    def disarm(self) -> dict:
+        # retried: a lost DISARM must not leave the rocket armed (sending it twice is harmless)
+        req, ovr = (int(x) for x in self.request("DISARM", "-", retries=4, timeout=1.0).split(","))
+        return {"arm_req": bool(req), "arm_ovr": bool(ovr)}
+
     def pyro_arm(self, channel: int) -> dict:
         if channel not in (1, 3):
             raise ValueError("Test P1 or P3 (P2 can't be used).")
@@ -682,6 +713,26 @@ class Monitor:
 
     def beep(self) -> dict:
         return {"ms": int(self.request("BEEP"))}
+
+    # -- run mode (IDLE only): one firmware, switched between flight / bench / servo centre / servo test.
+    # The board only ever leaves flight mode over the link; a power cycle is the only way back in.
+    def mode(self, wanted=None) -> dict:
+        """Ask ("-") or switch. Returns {"mode", "boot"}: what runs now, and what a power cycle gives."""
+        if wanted is not None:
+            if wanted not in RUN_MODES:
+                raise ValueError("Modes: " + ", ".join(RUN_MODES) + ".")
+            if wanted == "flight":
+                raise ValueError("Flight mode can't be switched on over the link. Power-cycle the board: it starts in flight mode.")
+        try:
+            reply = self.request("MODE", "-" if wanted is None else str(RUN_MODES.index(wanted)), retries=1)
+        except ValueError as error:
+            if str(error).endswith(": COMMAND"):
+                raise ValueError("This firmware is older and has no modes. Install the current flight image over USB-C once.") from error
+            if str(error).endswith(": POWER_CYCLE"):
+                raise ValueError("Only a power cycle returns the board to flight mode.") from error
+            raise
+        now, boot = (int(x) for x in reply.split(","))
+        return {"mode": RUN_MODES[now], "boot": RUN_MODES[boot]}
 
     # -- TVC gimbal test (IDLE only, servos A/B only; the board ends it the moment it leaves IDLE)
     GIMBAL_COMMANDS = ("SERVO", "SWEEP", "CENTER", "TRIM")

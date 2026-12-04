@@ -77,6 +77,8 @@ enum {
     EASYTVC_TLM_ACCEL_SAT = 1u << 3, EASYTVC_TLM_GYRO_SAT = 1u << 4, EASYTVC_TLM_TVC = 1u << 5,
     EASYTVC_TLM_CTRL_FAULT = 1u << 6, EASYTVC_TLM_CHUTE = 1u << 7, EASYTVC_TLM_ARMED = 1u << 8,
     EASYTVC_TLM_RECOVERY = 1u << 9, EASYTVC_TLM_SERVO_TEST = 1u << 10,   /* gimbal test or trim active */
+    EASYTVC_TLM_ARM_REQ = 1u << 11,        /* the ground asked to arm (ARM / ARMOVR) */
+    EASYTVC_TLM_ARM_OVR = 1u << 12,        /* ... with the override: no upright/still hold */
 };
 
 typedef struct {

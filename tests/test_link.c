@@ -8,6 +8,7 @@
 #include "app.h"
 #include "link.h"
 #include "servo_test.h"
+#include "run_mode.h"
 #include "recovery_charge.h"
 #include "tunables.h"
 #include "pyro_test.h"
@@ -127,7 +128,12 @@ int main(void)
         feed(&link, frame, (EasyTVCFlightState)state);
         assert(handler_calls == calls + 1U);                  /* the handshake always works */
         assert(EasyTVC_LinkAllowed("HELLO", (EasyTVCFlightState)state));
+        /* DISARM only on the pad (ARMED); ARM never outside IDLE */
+        assert(EasyTVC_LinkAllowed("DISARM", (EasyTVCFlightState)state) == (state <= EASYTVC_FLIGHT_ARMED));
+        assert(EasyTVC_LinkAllowed("ARM", (EasyTVCFlightState)state) == (state == EASYTVC_FLIGHT_IDLE));
+        assert(EasyTVC_LinkAllowed("ARMOVR", (EasyTVCFlightState)state) == (state == EASYTVC_FLIGHT_IDLE));
     }
+    assert(EasyTVC_LinkAllowed("DISARM", EASYTVC_FLIGHT_IDLE) && EasyTVC_LinkAllowed("ARM", EASYTVC_FLIGHT_IDLE));
     assert(link.rx_ignored == 10U * 7U);
     printf("link: in-flight gate held in all 7 non-IDLE states (%u requests ignored)\n", (unsigned)link.rx_ignored);
 
@@ -278,7 +284,7 @@ int main(void)
         /* sweep: A centre/max/min/centre, then B, then done */
         assert(EasyTVC_ServoTestCommand(&st, &set, EASYTVC_FLIGHT_IDLE, "SWEEP", "-", 1000, &err));
         const uint16_t want[8][2] = {{1500, 1520}, {1900, 1520}, {1100, 1520}, {1500, 1520},
-                                     {1500, 1520}, {1500, 1200}, {1500, 1800}, {1500, 1520}};
+                                     {1500, 1520}, {1500, 1240}, {1500, 1800}, {1500, 1520}};   /* B: 280 us each way (the shorter side) */
         for (unsigned k = 0; k < 8U; ++k) {
             assert(EasyTVC_ServoTestApply(&st, &set, EASYTVC_FLIGHT_IDLE, 1000 + k * EASYTVC_SERVO_TEST_STEP_MS + 10, p));
             assert(p[0] == want[k][0] && p[1] == want[k][1]);
@@ -292,8 +298,22 @@ int main(void)
         assert(!EasyTVC_ServoTestCommand(&st, &tight, EASYTVC_FLIGHT_IDLE, "TRIM", "0,-100", 0, &err) && !strcmp(err, "RANGE"));
         assert(EasyTVC_ServoTestCommand(&st, &set, EASYTVC_FLIGHT_IDLE, "TRIM", "-12,30", 0, &err));
         assert(EasyTVC_ServoTestApply(&st, &set, EASYTVC_FLIGHT_IDLE, 5000, p) && p[0] == 1488 && p[1] == 1550);
-        p[0] = 1100;                                                  /* bench follow at the stop: trim can't pass it */
-        assert(EasyTVC_ServoTestApply(&st, &set, EASYTVC_FLIGHT_IDLE, 5000, p) && p[0] == 1100);
+        p[0] = 1100;                                                  /* bench follow at the stop: the stop moves with the trim */
+        assert(EasyTVC_ServoTestApply(&st, &set, EASYTVC_FLIGHT_IDLE, 5000, p) && p[0] == 1088);
+        p[0] = 1050;                                                  /* but never past it */
+        assert(EasyTVC_ServoTestApply(&st, &set, EASYTVC_FLIGHT_IDLE, 5000, p) && p[0] == 1088);
+        /* a trimmed centre keeps equal travel both ways (the one-sided-mount bug) */
+        {
+            const EasyTVCServoSettings base = {.minimum_us = 1250, .center_us = 1500, .maximum_us = 1750, .channel = 1, .direction = 1};
+            const EasyTVCServoSettings t = EasyTVC_ServoRecenter(&base, 1370);
+            assert(t.minimum_us == 1120 && t.maximum_us == 1620);
+            assert(EasyTVC_ServoPulse(&t, 1.0f) == 1620 && EasyTVC_ServoPulse(&t, -1.0f) == 1120);
+            EasyTVCServoSettings lopsided = base;
+            lopsided.center_us = 1370;                                /* old behaviour: +380 / -120 */
+            assert(EasyTVC_ServoPulse(&lopsided, 1.0f) == 1490 && EasyTVC_ServoPulse(&lopsided, -1.0f) == 1250);
+            const EasyTVCServoSettings edge = EasyTVC_ServoRecenter(&(EasyTVCServoSettings){.minimum_us = 950, .center_us = 1200, .maximum_us = 1450, .channel = 1, .direction = 1}, 1100);
+            assert(edge.minimum_us == 900 && EasyTVC_ServoPulse(&edge, 1.0f) == 1300 && EasyTVC_ServoPulse(&edge, -1.0f) == 900);
+        }
         assert(EasyTVC_ServoTestCommand(&st, &set, EASYTVC_FLIGHT_IDLE, "SERVO", "0,0", 6000, &err));
         assert(EasyTVC_ServoTestApply(&st, &set, EASYTVC_FLIGHT_IDLE, 6001, p) && p[0] == 1488 && p[1] == 1550);
         /* the pad arms: test and trim are gone, the controller's pulses stand untouched */
@@ -453,5 +473,58 @@ int main(void)
     }
 
     puts("link tests passed");
+    {   /* run modes: the link only ever takes the board out of FLIGHT */
+        EasyTVCRunMode mode = EASYTVC_RUN_FLIGHT;
+        const char *err = "";
+        assert(EasyTVC_RunModeRequest(&mode, "0", EASYTVC_FLIGHT_IDLE, false, false, &err) && mode == EASYTVC_RUN_FLIGHT);
+        /* refused: garbage, not idle, armed, after an abnormal reset */
+        assert(!EasyTVC_RunModeRequest(&mode, "4", EASYTVC_FLIGHT_IDLE, false, false, &err) && !strcmp(err, "PAYLOAD"));
+        assert(!EasyTVC_RunModeRequest(&mode, "", EASYTVC_FLIGHT_IDLE, false, false, &err) && !strcmp(err, "PAYLOAD"));
+        assert(!EasyTVC_RunModeRequest(&mode, "12", EASYTVC_FLIGHT_IDLE, false, false, &err) && !strcmp(err, "PAYLOAD"));
+        for (int s = EASYTVC_FLIGHT_ARMED; s <= EASYTVC_FLIGHT_FAULT; ++s) {
+            assert(!EasyTVC_RunModeRequest(&mode, "1", (EasyTVCFlightState)s, false, false, &err) && !strcmp(err, "NOT_IDLE"));
+        }
+        assert(!EasyTVC_RunModeRequest(&mode, "1", EASYTVC_FLIGHT_IDLE, true, false, &err) && !strcmp(err, "ARMED"));
+        assert(!EasyTVC_RunModeRequest(&mode, "1", EASYTVC_FLIGHT_IDLE, false, true, &err) && !strcmp(err, "RECOVERY"));
+        assert(mode == EASYTVC_RUN_FLIGHT);
+        /* out of flight, between test modes, and never back */
+        assert(EasyTVC_RunModeRequest(&mode, "1", EASYTVC_FLIGHT_IDLE, false, false, &err) && mode == EASYTVC_RUN_BENCH);
+        assert(EasyTVC_RunModeRequest(&mode, "3", EASYTVC_FLIGHT_IDLE, false, false, &err) && mode == EASYTVC_RUN_SERVOTEST);
+        assert(EasyTVC_RunModeRequest(&mode, "2", EASYTVC_FLIGHT_IDLE, false, false, &err) && mode == EASYTVC_RUN_CENTER);
+        assert(!EasyTVC_RunModeRequest(&mode, "0", EASYTVC_FLIGHT_IDLE, false, false, &err) && !strcmp(err, "POWER_CYCLE"));
+        assert(mode == EASYTVC_RUN_CENTER);
+        assert(EasyTVC_RunModeImage(EASYTVC_RUN_FLIGHT, false) == 0U && EasyTVC_RunModeImage(EASYTVC_RUN_BENCH, false) == 1U &&
+               EasyTVC_RunModeImage(EASYTVC_RUN_BENCH, true) == 3U && EasyTVC_RunModeImage(EASYTVC_RUN_CENTER, false) == 4U &&
+               EasyTVC_RunModeImage(EASYTVC_RUN_SERVOTEST, false) == 5U);
+
+        /* servo test pattern: inside the travel, no jumps, back at centre when it repeats, and the
+         * combined moves never tilt further than one axis alone */
+        const uint32_t period = EasyTVC_ServoPatternPeriodMs();
+        float px, py, lx = 0.0f, ly = 0.0f, max_x = 0.0f, max_y = 0.0f, min_x = 0.0f, min_y = 0.0f, max_r = 0.0f;
+        bool both = false;
+        for (uint32_t ms = 0; ms <= period + 5000U; ms += 5U) {
+            EasyTVC_ServoPatternAt(ms, &px, &py);
+            assert(px >= -1.0f && px <= 1.0f && py >= -1.0f && py <= 1.0f);
+            assert(fabsf(px - lx) < 0.03f && fabsf(py - ly) < 0.03f);          /* 5 ms steps: smooth */
+            max_x = fmaxf(max_x, px); min_x = fminf(min_x, px); max_y = fmaxf(max_y, py); min_y = fminf(min_y, py);
+            max_r = fmaxf(max_r, sqrtf(px * px + py * py));
+            both = both || (fabsf(px) > 0.3f && fabsf(py) > 0.3f);
+            lx = px; ly = py;
+        }
+        assert(max_x > 0.999f && min_x < -0.999f && max_y > 0.999f && min_y < -0.999f);   /* full min..max on each axis */
+        assert(max_r < 1.0001f && both);
+        EasyTVC_ServoPatternAt(period, &px, &py);
+        assert(px == 0.0f && py == 0.0f);
+        /* the first thing that moves is X alone, minus to plus five times */
+        unsigned x_peaks = 0;
+        float prev = 0.0f, prev2 = 0.0f;
+        for (uint32_t ms = 0; ms < 500U + 5U * EASYTVC_PATTERN_SWEEP_MS; ms += 5U) {
+            EasyTVC_ServoPatternAt(ms, &px, &py);
+            assert(py == 0.0f);
+            if (prev > 0.99f && prev >= px && prev >= prev2) ++x_peaks;
+            prev2 = prev; prev = px;
+        }
+        assert(x_peaks == 5U);
+    }
     return 0;
 }

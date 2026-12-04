@@ -18,7 +18,8 @@ void EasyTVC_AppInit(EasyTVCApp *app, uint32_t now_ms)
         .failsafe_apogee_ms = 8000U,
         .main_deploy_altitude_m = 200.0f,
         .landed_speed_m_s = 1.0f,
-        .landed_confirm_ms = 400U,
+        .landed_confirm_ms = 2000U,       /* TVC stays on until this: be sure it's on the ground */
+        .landed_max_altitude_m = 30.0f,
         .sensor_fault_ms = EASYTVC_CONTROL_HOLD_MS,   /* same grace as the controller's hold */
         .tvc_enable_delay_ms = 80U,
     };
@@ -94,14 +95,8 @@ EasyTVCAppOutput EasyTVC_AppStep(EasyTVCApp *app, const EasyTVCAppInput *input)
     output.control = EasyTVC_ControllerStep(&app->controller, &app->settings,
         &app->attitude.orientation, input->now_ms, input->now_ms - input->sensor_age_ms,
         input->dt_s, healthy, input->physical_arm_qualified, output.flight.tvc_enabled);
-    if (output.control.fault && output.flight.state != EASYTVC_FLIGHT_IDLE &&
-        output.flight.state != EASYTVC_FLIGHT_LANDED) {
-        app->flight.state = EASYTVC_FLIGHT_FAULT;
-        output.flight.state = EASYTVC_FLIGHT_FAULT;
-        output.flight.fault = true;
-        output.flight.drogue_deploy_requested = false;
-        output.flight.main_deploy_requested = false;
-    }
+    /* A controller problem (lost data, past the tilt limit) no longer ends the flight in FAULT:
+     * TVC keeps going and the parachute logic is untouched. It's reported in output.control.fault. */
     output.flight.tvc_enabled = output.control.enabled;
     output.tvc.pitch_command = output.control.command[0];
     output.tvc.yaw_command = output.control.command[1];

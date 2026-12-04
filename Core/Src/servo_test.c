@@ -27,9 +27,7 @@ static bool parse_pair(const char *s, int32_t limit, int32_t out[2])
 
 static EasyTVCServoSettings trimmed(const EasyTVCServoSettings *servo, int16_t trim_us)
 {
-    EasyTVCServoSettings s = *servo;
-    s.center_us = (uint16_t)((int32_t)s.center_us + trim_us);
-    return s;
+    return EasyTVC_ServoRecenter(servo, (uint16_t)((int32_t)servo->center_us + trim_us));
 }
 
 static bool trim_fits(const EasyTVCServoSettings *servo, int32_t trim_us)
@@ -115,11 +113,11 @@ bool EasyTVC_ServoTestApply(EasyTVCServoTest *test, const EasyTVCSettings *setti
     for (unsigned i = 0; i < 2U; ++i) {
         const EasyTVCServoSettings s = trimmed(&settings->servo[i], test->trim_us[i]);
         if (test->mode != EASYTVC_SERVO_TEST_OFF) {
-            /* the trim only moves the centre: endpoints and direction stay as compiled */
+            /* the trim moves the centre and both endpoints with it: equal travel each way */
             pulse[i] = EasyTVC_ServoPulse(&s, command[i]);
         } else {
             /* no test running: shift the normal output (centred on the pad, follows the tilt on
-             * the bench image) by the trim, inside the endpoints */
+             * the bench image) by the trim, inside the endpoints (moved with the trim) */
             int32_t p = (int32_t)pulse[i] + test->trim_us[i];
             if (p < (int32_t)s.minimum_us) p = s.minimum_us;
             if (p > (int32_t)s.maximum_us) p = s.maximum_us;

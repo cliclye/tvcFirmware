@@ -166,6 +166,21 @@ uint16_t EasyTVC_ServoPulse(const EasyTVCServoSettings *s, float command)
         (s->direction != 1 && s->direction != -1)) return 1500;
     if (!isfinite(command)) command = 0.0f;
     command = fmaxf(-1.0f, fminf(1.0f, command)) * s->direction;
-    const float span = command >= 0.0f ? s->maximum_us - s->center_us : s->center_us - s->minimum_us;
+    /* the same travel both ways: +1 and -1 must tilt the nozzle equally, or the controller's gain
+     * differs by direction (and a trimmed centre would give a long throw one way, a stub the other) */
+    const float span = fminf((float)(s->maximum_us - s->center_us), (float)(s->center_us - s->minimum_us));
     return (uint16_t)((float)s->center_us + span * command + 0.5f);
+}
+
+EasyTVCServoSettings EasyTVC_ServoRecenter(const EasyTVCServoSettings *servo, uint16_t center_us)
+{
+    EasyTVCServoSettings s = *servo;
+    const int32_t delta = (int32_t)center_us - (int32_t)servo->center_us;
+    int32_t lo = (int32_t)servo->minimum_us + delta, hi = (int32_t)servo->maximum_us + delta;
+    if (lo < 900) lo = 900;
+    if (hi > 2100) hi = 2100;
+    s.minimum_us = (uint16_t)lo;
+    s.center_us = center_us;
+    s.maximum_us = (uint16_t)hi;
+    return s;
 }

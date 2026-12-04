@@ -27,6 +27,7 @@ int EasyTVC_StudioSimulate(const uint8_t *packet, size_t length,
     float rate[2] = {0}, gimbal[2] = {0};
     /* Fixed step 200 Hz; publish 100 Hz. This is a rotational bench model,
      * not a prediction of a complete rocket flight. */
+    bool lost = false;   /* went past the tilt limit (or lost data) at some point: the run failed */
     for (unsigned step = 0; step < count * 2; ++step) {
         const float time = step * dt;
         const float cx = cosf(angle[0] / 2), sx = sinf(angle[0] / 2);
@@ -34,6 +35,7 @@ int EasyTVC_StudioSimulate(const uint8_t *packet, size_t length,
         const EasyTVCQuaternion q = {.w = cx*cy, .x = sx*cy, .y = cx*sy, .z = -sx*sy};
         const EasyTVCControlOutput out = EasyTVC_ControllerStep(&controller, &settings, &q,
             step * 5U, step * 5U, dt, true, true, true);
+        lost = lost || out.fault || out.over_tilt;
         const float gust = fmaxf(0.0f, sinf(time * 3.1f));
         const float wind = p[6] + (p[7] - p[6]) * gust;
         if (step % 2 == 0) {
@@ -42,7 +44,7 @@ int EasyTVC_StudioSimulate(const uint8_t *packet, size_t length,
             row[1] = angle[0] / radians; row[2] = angle[1] / radians;
             row[3] = out.command[0]; row[4] = out.command[1];
             row[5] = out.pulse_us[0]; row[6] = out.pulse_us[1];
-            row[7] = wind; row[8] = out.fault ? 1.0f : 0.0f;
+            row[7] = wind; row[8] = lost ? 1.0f : 0.0f;
         }
         for (unsigned i = 0; i < 2; ++i) {
             gimbal[i] += dt / (p[5] + dt) * (out.command[i] * p[4] * radians - gimbal[i]);

@@ -15,6 +15,8 @@ typedef struct {
     float main_deploy_altitude_m;
     float landed_speed_m_s;
     uint32_t landed_confirm_ms;
+    /* LANDED also needs the altitude this close to the pad's (m; 0 = no altitude check) */
+    float landed_max_altitude_m;
     uint32_t tvc_enable_delay_ms;
     /* In BOOST/COAST, sensors must be unhealthy this long before FAULT (0 = at once). One missed
      * IMU read must not end TVC for the rest of the flight. */
@@ -55,6 +57,7 @@ typedef struct {
     bool main_requested;
     bool unhealthy_active;
     uint32_t unhealthy_since_ms;
+    bool launched;               /* latched at BOOST: TVC then stays on until LANDED */
 } EasyTVCFlightMachine;
 
 void EasyTVC_FlightInit(EasyTVCFlightMachine *machine,

@@ -51,7 +51,7 @@ function rocketMesh(model, ga, gb) {
   const motor = [[z(model.motor_top_mm), mr], [z(model.nozzle_mm), mr], [z(model.nozzle_mm), mr * 0.55]];
   return [
     ...revolve(nose, 20, pal().term ? [255, 59, 48] : [210, 75, 75]),
-    ...revolve(body, 20, (i, s) => pal().term ? (s % 10 < 5 ? [222, 222, 222] : [196, 196, 196]) : (s % 10 < 5 ? [106, 76, 229] : [92, 64, 205])),
+    ...revolve(body, 20, (i, s) => pal().term ? (s % 10 < 5 ? [222, 222, 222] : [196, 196, 196]) : (s % 10 < 5 ? [88, 86, 214] : [74, 72, 192])),
     ...revolve(motor, 14, pal().term ? [80, 80, 86] : [120, 120, 132], motorT),
   ];
 }

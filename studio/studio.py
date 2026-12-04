@@ -439,8 +439,7 @@ class Handler(BaseHTTPRequestHandler):
                   "/gimbal.js": ("gimbal.js", "text/javascript; charset=utf-8"),
                   "/live.js": ("live.js", "text/javascript; charset=utf-8"),
                   "/tune.js": ("tune.js", "text/javascript; charset=utf-8"),
-                  "/style.css": ("style.css", "text/css; charset=utf-8"),
-                  "/terminal.css": ("terminal.css", "text/css; charset=utf-8")}
+                  "/style.css": ("style.css", "text/css; charset=utf-8")}
         if self.path in static:
             name, kind = static[self.path]
             self.send_content(200, (ROOT / "web" / name).read_bytes(), kind)
@@ -497,6 +496,13 @@ class Handler(BaseHTTPRequestHandler):
             return {"ok": True}
         if path == "/api/sim3d/batch":
             return launch.run_sim3d_batch(server.native, data.get("config"), data.get("vehicle"), data.get("sim"), data.get("count", 40))
+        if path == "/api/rocket/pyro-outputs":
+            live = data.get("live")
+            if not isinstance(live, bool):
+                raise ValueError("live must be true or false.")
+            if live and data.get("confirmed") is not True:
+                raise ValueError("Confirm that both pyro channels passed the LED bench test first.")
+            return {"pyro_compiled_in": launch.set_pyro_outputs(self.project(), live), "build": launch.image_info(self.project())}
         if path == "/api/rocket/model":
             model = launch.rocket_model(data.get("vehicle"))
             return {"model": {k: v for k, v in model.items() if k != "vehicle"}, "vehicle": model["vehicle"]}
@@ -560,10 +566,19 @@ class Handler(BaseHTTPRequestHandler):
                 raise ValueError(str(error)) from error
         if path == "/api/monitor/settings/reset":
             return {"board": server.monitor.reset_settings()}
+        if path == "/api/monitor/arm":
+            return server.monitor.arm(data.get("override", False))
+        if path == "/api/monitor/disarm":
+            return server.monitor.disarm()
         if path == "/api/monitor/pyro/arm":
             return server.monitor.pyro_arm(data.get("channel"))
         if path == "/api/monitor/pyro/fire":
             return server.monitor.pyro_fire(data.get("channel"), data.get("code"), data.get("pulse_ms"))
+        if path == "/api/monitor/mode":
+            try:
+                return server.monitor.mode(data.get("mode"))
+            except TimeoutError as error:
+                raise ValueError(str(error)) from error
         if path == "/api/monitor/beep":
             return server.monitor.beep()
         if path == "/api/monitor/config":

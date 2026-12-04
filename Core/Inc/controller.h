@@ -43,6 +43,7 @@ typedef struct {
     float command[2];
     uint16_t pulse_us[2];
     bool enabled;
+    bool over_tilt;          /* past maximum_tilt_deg: still steering, reported only */
     bool fault;
 } EasyTVCControlOutput;
 

@@ -117,9 +117,20 @@ def format_token(name, value):
 
 
 def pyro_outputs_compiled_in(project: Path) -> bool:
-    """The master pyro lock in Core/Inc/easytvc_safety.h (Studio shows it; it never changes it)."""
+    """The master pyro lock in Core/Inc/easytvc_safety.h."""
     match = re.search(r"^\s*#define\s+EASYTVC_PYRO_OUTPUTS_COMPILED_IN\s+(\d+)", (project / "Core" / "Inc" / "easytvc_safety.h").read_text(), re.M)
     return bool(match and int(match.group(1)))
+
+
+def set_pyro_outputs(project: Path, live: bool) -> bool:
+    """Flip the master pyro lock (the user's explicit choice in Rocket setup). Takes effect at the
+    next build + install. Returns the value now in the file."""
+    path = project / "Core" / "Inc" / "easytvc_safety.h"
+    text, count = re.subn(r"^(\s*#define\s+EASYTVC_PYRO_OUTPUTS_COMPILED_IN\s+)\d+", rf"\g<1>{int(bool(live))}", path.read_text(), count=1, flags=re.M)
+    if count != 1:
+        raise ValueError("Could not find EASYTVC_PYRO_OUTPUTS_COMPILED_IN in Core/Inc/easytvc_safety.h.")
+    path.write_text(text)
+    return pyro_outputs_compiled_in(project)
 
 
 def read_config(project: Path) -> dict:
@@ -202,7 +213,8 @@ IMAGES = ("bench", "flight", "sensortest", "pyrobench", "center", "servotest")
 
 
 def image_info(project: Path) -> dict:
-    config_mtime = config_path(project).stat().st_mtime
+    # a changed pyro lock (easytvc_safety.h) makes every image out of date, like a changed setting
+    config_mtime = max(config_path(project).stat().st_mtime, (project / "Core" / "Inc" / "easytvc_safety.h").stat().st_mtime)
     images = {}
     for key in IMAGES:
         path = project / "build-arm" / f"easytvc_{key}.bin"

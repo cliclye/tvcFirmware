@@ -32,6 +32,7 @@ set(EASYTVC_CORE_SOURCES
     Core/Src/runtime.c
     Core/Src/pad_arm.c
     Core/Src/servo_test.c
+    Core/Src/run_mode.c
     Core/Src/recovery_charge.c
     Core/Src/tunables.c
     Core/Src/pyro_test.c
@@ -73,12 +74,9 @@ if(CMAKE_SYSTEM_PROCESSOR STREQUAL "arm")
     # Two images from the same source: the bench image never arms and lets the gimbal follow the
     # board by hand; the flight image arms on the pad and runs TVC during boost.
     # gpio_init.c and easytvc_safety.c hold the pyro lock, so they are compiled per image:
-    # the lock (EASYTVC_PYRO_OUTPUTS_COMPILED_IN) is 0 unless an image asks for 1.
+    # the lock (EASYTVC_PYRO_OUTPUTS_COMPILED_IN) comes from Core/Inc/easytvc_safety.h, the one
+    # master switch, unless an image forces it (the pyro bench image: always 1).
     function(easytvc_image name bench_mode main_source)
-        set(pyro_unlocked 0)
-        if(ARGC GREATER 3)
-            set(pyro_unlocked ${ARGV3})
-        endif()
         add_executable(${name}
             ${main_source}
             Core/Src/startup_stm32f405rg.c
@@ -88,8 +86,10 @@ if(CMAKE_SYSTEM_PROCESSOR STREQUAL "arm")
         target_include_directories(${name} PRIVATE Core/Inc)
         target_compile_features(${name} PRIVATE c_std_11)
         target_compile_definitions(${name} PRIVATE EASYTVC_BENCH_MODE=${bench_mode}
-            EASYTVC_PYRO_OUTPUTS_COMPILED_IN=${pyro_unlocked}
             EASYTVC_GIT_HASH="${EASYTVC_GIT_HASH}")
+        if(ARGC GREATER 3)
+            target_compile_definitions(${name} PRIVATE EASYTVC_PYRO_OUTPUTS_COMPILED_IN=${ARGV3})
+        endif()
         target_compile_options(${name} PRIVATE
             -mcpu=cortex-m4
             -mthumb

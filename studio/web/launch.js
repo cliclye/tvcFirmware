@@ -149,6 +149,7 @@ function renderRocket() {
     : pyroCompiledIn
     ? "Pyro outputs are LIVE in this firmware: the charge will really fire. Only connect an igniter at the pad, rocket pointed away from people."
     : "Pyro outputs are locked in the firmware (EASYTVC_PYRO_OUTPUTS_COMPILED_IN 0). The board counts down and logs when the charge is due, but the pin stays off. They unlock only after the board's pyro circuit passes the bench test in the Guide.";
+  $("cfg-recovery-lock").append(" ", el("button", {class: "small", text: pyroCompiledIn ? "Lock pyro outputs" : "Unlock pyro outputs…", onclick: () => setPyroOutputs(!pyroCompiledIn).catch(error => notice(error.message))}));
   $("cfg-recovery").replaceChildren(...(servo ? [cfgField("CHUTE_BACKUP_MS", "Servo backup after launch · ms", 1000, 30000, 100)] : []),
     ...(servo ? RECOVERY_SERVO_FIELDS.map(f => cfgField(...f)) : []), ...(charge ? RECOVERY_PYRO_FIELDS.map(f => cfgField(...f)) : []));
   renderVehicle();
@@ -180,6 +181,26 @@ function updateRocketStatus() {
   else { box.textContent = `Firmware is up to date (built ${fmtTime(images.flight.built)}).`; box.className = "assessment good"; }
   updateGo();
 }
+/* The master pyro lock (Core/Inc/easytvc_safety.h). Unlocking is the user's own, confirmed choice. */
+async function setPyroOutputs(live) {
+  let confirmed = false;
+  if (live) {
+    const tested = el("input", {type: "checkbox"}), dark = el("input", {type: "checkbox"}), risk = el("input", {type: "checkbox"});
+    if (!await confirmModal("Unlock the pyro outputs?", [
+        el("p", {text: "After the next install, P1/P3 really switch: the parachute charge fires in flight, and the pyro test and ejection test in Live fire for real on the ground."}),
+        el("label", {class: "check"}, tested, " Both channels passed the pyro bench test with an LED or bulb (Install on board → Pyro bench test)."),
+        el("label", {class: "check"}, dark, " The test LED stayed DARK through power-up, reset and plugging in USB. A channel that pulses at power-up would fire the charge in your hands."),
+        el("label", {class: "check"}, risk, " From now on I connect an igniter or charge only at the pad, with the rocket pointed away from people."),
+        el("p", {class: "warn-text", text: "The board maker has not tested these pyro circuits. If you haven't done the LED test yet, do it first."})], "Unlock")) return;
+    if (!tested.checked || !dark.checked || !risk.checked) throw new Error("Tick all three boxes to unlock. If the LED test isn't done yet, do it first.");
+    confirmed = true;
+  }
+  const result = await api("rocket/pyro-outputs", {live, confirmed});
+  pyroCompiledIn = !!result.pyro_compiled_in; buildInfo = result.build;
+  renderRocket(); renderImages();
+  notice(pyroCompiledIn ? "Pyro outputs unlocked in the source. Install on board to make it take effect." : "Pyro outputs locked in the source. Install on board to make it take effect.");
+}
+
 async function loadRocket() {
   try {
     const result = await api("rocket/load", {});
@@ -322,9 +343,9 @@ function drawSideView() {
   const marker = (mm, color, label, below) => { const x = X(mm); ctx.strokeStyle = color; ctx.fillStyle = color; ctx.beginPath();
     ctx.moveTo(x, cy - R - 8); ctx.lineTo(x, cy + R + 8); ctx.stroke(); ctx.beginPath(); ctx.arc(x, cy, 4, 0, 2 * Math.PI); ctx.fill();
     ctx.fillText(label, x - 14, below ? cy + R + 20 : cy - R - 12); };
-  marker(m.cp_mm, "#c0392b", `CP ${m.cp_mm.toFixed(0)}`, false);
-  marker(m.cg_wet_mm, "#1f6fb2", `CG ${m.cg_wet_mm.toFixed(0)}`, true);
-  marker(m.pivot_mm, "#e0661b", `pivot ${m.pivot_mm.toFixed(0)}`, false);
+  marker(m.cp_mm, "#ff3b30", `CP ${m.cp_mm.toFixed(0)}`, false);
+  marker(m.cg_wet_mm, "#007aff", `CG ${m.cg_wet_mm.toFixed(0)}`, true);
+  marker(m.pivot_mm, "#ff9500", `pivot ${m.pivot_mm.toFixed(0)}`, false);
   /* scale */
   ctx.strokeStyle = pal().muted; ctx.fillStyle = pal().muted; const y = H - 14;
   ctx.beginPath(); ctx.moveTo(X(0), y); ctx.lineTo(X(m.length_mm), y); ctx.stroke();
@@ -459,7 +480,7 @@ async function flashImage(key) {
   const body = [el("p", {text: `${IMAGE_NAMES[key]} · ${(image.size / 1024).toFixed(1)} KB`}), el("p", {class: "mono", text: image.sha256})];
   if (key === "flight") {
     const missing = sectionMissing("bench");
-    if (missing.length) body.push(el("p", {class: "warn-text", text: `The bench checklist isn't finished (${missing.length} item${missing.length > 1 ? "s" : ""} open). The flight image arms itself on the pad.`}));
+    if (missing.length) body.push(el("p", {class: "warn-text", text: `The bench checklist isn't finished (${missing.length} item${missing.length > 1 ? "s" : ""} open). The flight image arms on the pad once you slide to arm in Live.`}));
     body.push(el("p", {text: "Flight image: once it's armed on the pad, the gimbal will move. Keep fingers clear of the linkage."}));
   }
   body.push(el("p", {class: "help", text: "Board in DFU mode, battery disconnected. Flashing takes about 10 s and verifies every byte."}));
@@ -526,7 +547,8 @@ function renderSensorTest(s) {
 }
 function renderLive() {
   const s = liveStatus || {connected: false, latest: {}, age: {}, lines: []};
-  $("connection-badge").textContent = s.connected ? `BOARD · ${s.latest.status ? s.latest.status.state : "LISTENING"}` : "BOARD · NOT CONNECTED";
+  $("connection-badge").textContent = s.connected ? `Board · ${s.latest.status ? s.latest.status.state : "listening"}` : "Board not connected";
+  $("connection-badge").classList.toggle("on", !!s.connected);
   const st = s.latest.status, age = s.age.status;
   $("live-age").textContent = age == null ? "no data" : age > 2.5 ? `STALE ${age.toFixed(0)} s` : "live";
   $("live-age").className = age != null && age <= 2.5 ? "chip good" : "chip";
@@ -582,7 +604,7 @@ function drawBubble(tx, ty) {
   [10, 20, 30].forEach(d => ctx.fillText(`${d}°`, c + 3, c - r * d / range + 11));
   if (tx == null) return;
   const x = c + Math.max(-1, Math.min(1, tx / range)) * r, y = c - Math.max(-1, Math.min(1, ty / range)) * r;
-  ctx.fillStyle = Math.hypot(tx, ty) > limit ? "#c0392b" : pal().purple;
+  ctx.fillStyle = Math.hypot(tx, ty) > limit ? "#ff3b30" : pal().purple;
   ctx.beginPath(); ctx.arc(x, y, 9, 0, 2 * Math.PI); ctx.fill();
   ctx.fillStyle = pal().text; ctx.fillText(`X ${tx.toFixed(1)}°  Y ${ty.toFixed(1)}°`, 8, size - 8);
 }
@@ -808,7 +830,7 @@ function derive(series, p0) {
   return series;
 }
 function nearest(t, x) { let lo = 0, hi = t.length - 1; while (hi - lo > 1) { const m = (lo + hi) >> 1; if (t[m] < x) lo = m; else hi = m; } return Math.abs(t[lo] - x) <= Math.abs(t[hi] - x) ? lo : hi; }
-const sensorColor = n => [...pal().series, pal().term ? "#5ac8fa" : "#3b82f6"][n % 4];
+const sensorColor = n => [...pal().series, pal().term ? "#5ac8fa" : "#30b0c7"][n % 4];
 const sensorView = {
   result: null, overview: null, detail: null, full: [0, 1], view: [0, 1], hover: null, drag: null, cards: [], fetchTimer: null, seq: 0,
   init(result) {
@@ -888,9 +910,11 @@ const sensorView = {
     const X = t => left + (t - t0) / (t1 - t0) * width, Y = v => top + (hi - v) / (hi - lo) * height;
     ctx.font = pal().font(10); ctx.fillStyle = pal().muted; ctx.strokeStyle = pal().grid; ctx.lineWidth = 1;
     const dec = Math.max(0, Math.min(4, Math.ceil(-Math.log10((hi - lo) / 4)) + 1));
-    for (let i = 0; i <= 4; i++) { const v = hi - i * (hi - lo) / 4, y = Y(v); ctx.beginPath(); ctx.moveTo(left, y); ctx.lineTo(left + width, y); ctx.stroke(); ctx.fillText(v.toFixed(dec), 2, y + 3); }
+    const ny = height < 50 ? 1 : height < 90 ? 2 : 4;   /* fewer y labels on short plots so they don't overlap */
+  for (let i = 0; i <= ny; i++) { const v = hi - i * (hi - lo) / ny, y = Y(v); ctx.beginPath(); ctx.moveTo(left, y); ctx.lineTo(left + width, y); ctx.stroke(); ctx.fillText(v.toFixed(dec), 2, y + 3); }
     const tdec = t1 - t0 < 0.5 ? 3 : t1 - t0 < 5 ? 2 : 1;
-    for (let i = 0; i <= 5; i++) { const v = t0 + i * (t1 - t0) / 5; ctx.fillText(`${v.toFixed(tdec)}s`, X(v) - 12, top + height + 18); }
+    const nx = width < 200 ? 2 : width < 340 ? 3 : 5;
+  for (let i = 0; i <= nx; i++) { const v = t0 + i * (t1 - t0) / nx; ctx.fillText(`${v.toFixed(tdec)}s`, X(v) - 12, top + height + 18); }
     ctx.save(); ctx.beginPath(); ctx.rect(left, top, width, height); ctx.clip();
     lines.forEach((l, n) => {
       /* min/max per pixel column, so noise and spikes survive any amount of zoom-out */
@@ -986,10 +1010,12 @@ function lineChart(canvas, t, series, events) {
   if (hi - lo < 1e-6) { lo -= 1; hi += 1; } const pad = (hi - lo) * 0.08; lo -= pad; hi += pad;
   const X = v => left + (v - t0) / (t1 - t0) * width, Y = v => top + (hi - v) / (hi - lo) * height;
   ctx.font = pal().font(10); ctx.fillStyle = pal().muted; ctx.strokeStyle = pal().grid; ctx.lineWidth = 1;
-  for (let i = 0; i <= 4; i++) { const v = hi - i * (hi - lo) / 4, y = Y(v); ctx.beginPath(); ctx.moveTo(left, y); ctx.lineTo(left + width, y); ctx.stroke(); ctx.fillText(v.toFixed(Math.abs(hi - lo) < 10 ? 1 : 0), 2, y + 3); }
-  for (let i = 0; i <= 5; i++) { const v = t0 + i * (t1 - t0) / 5; ctx.fillText(`${v.toFixed(1)}s`, X(v) - 10, top + height + 18); }
+  const ny = height < 50 ? 1 : height < 90 ? 2 : 4;   /* fewer y labels on short plots so they don't overlap */
+  for (let i = 0; i <= ny; i++) { const v = hi - i * (hi - lo) / ny, y = Y(v); ctx.beginPath(); ctx.moveTo(left, y); ctx.lineTo(left + width, y); ctx.stroke(); ctx.fillText(v.toFixed(Math.abs(hi - lo) < 10 ? 1 : 0), 2, y + 3); }
+  const nx = width < 200 ? 2 : width < 340 ? 3 : 5;
+  for (let i = 0; i <= nx; i++) { const v = t0 + i * (t1 - t0) / nx; ctx.fillText(`${v.toFixed(1)}s`, X(v) - 10, top + height + 18); }
   let lastX = -1e9, row = 0;
-  events.forEach(e => { if (e.t < t0 || e.t > t1) return; ctx.strokeStyle = /FAULT/.test(e.event) ? "#c0392b" : pal().line2; ctx.setLineDash([3, 3]);
+  events.forEach(e => { if (e.t < t0 || e.t > t1) return; ctx.strokeStyle = /FAULT/.test(e.event) ? "#ff3b30" : pal().line2; ctx.setLineDash([3, 3]);
     const x = X(e.t); row = x - lastX < 80 ? row + 1 : 0; lastX = x;
     ctx.beginPath(); ctx.moveTo(x, top); ctx.lineTo(x, top + height); ctx.stroke(); ctx.setLineDash([]); ctx.fillStyle = pal().muted; ctx.fillText(e.event, x + 3, top + 10 + row * 11); });
   series.forEach((values, i) => { ctx.strokeStyle = pal().series[i]; ctx.lineWidth = 1.6; ctx.beginPath();
@@ -1057,12 +1083,15 @@ async function installOnBoard(source) {
     const radio = el("input", {type: "radio", name: "install-image", value}); radio.checked = checked;
     return el("label", {class: "choice"}, radio, el("div", {}, el("strong", {text: title}), el("p", {text})));
   };
-  choice.append(option("sensortest", "Sensor test", "Checks every sensor (IMU, barometer, temperatures, SD card, power) and records every reading to the SD card. Never arms; servos stay still.", source === "sensortest"),
-    option("bench", "Bench image (recommended for testing)", "Never arms. The gimbal follows the board by hand, so you can check the servos.", source !== "sensortest"),
-    option("flight", "Flight image", benchOpen ? `Arms itself on the pad. ${benchOpen} bench check${benchOpen > 1 ? "s are" : " is"} still open.` : "Arms itself on the pad and runs TVC during boost.", false),
-    option("center", "Servo centre", "Just holds every servo at its centre, for fitting horns and linkages. No sensors, never arms, never moves.", source === "center"),
-    option("servotest", "Servo test", "Loops X sweeps, Y sweeps, a circle and diagonals until you unplug it, to check range and binding. Silent. No sensors, never arms.", source === "servotest"),
-    option("pyrobench", "Pyro bench test", "For testing P1/P3 with an LED or bulb. Never arms, never flies, pyro outputs LIVE: only Studio's pyro test switches them.", source === "pyrobench"));
+  choice.append(
+    option("flight", "EasyTVC firmware · all-in-one (recommended)", `One install does everything: it starts in Flight mode, and Live → Board mode switches it to Bench (follow tilt), Servo centre or Servo test while it's idle. Test modes can't arm; a power cycle returns to Flight.${benchOpen ? ` ${benchOpen} bench check${benchOpen > 1 ? "s are" : " is"} still open: do them in Bench mode before flying.` : ""}`, !["sensortest", "center", "servotest", "pyrobench"].includes(source)),
+    option("sensortest", "Sensor test", "Checks every sensor (IMU, barometer, temperatures, SD card, power) and records every reading to the SD card. Never arms; servos stay still.", source === "sensortest"),
+    option("pyrobench", "Pyro bench test", "For testing P1/P3 with an LED or bulb. Never arms, never flies, pyro outputs LIVE: only Studio's pyro test switches them.", source === "pyrobench"),
+    el("details", {class: "legacy-images"}, el("summary", {text: "Single-purpose images (no radio needed)"}),
+      option("bench", "Bench image", "Starts in Bench mode and can never reach Flight. The gimbal follows the board by hand.", false),
+      option("center", "Servo centre", "Just holds every servo at its centre, for fitting horns and linkages. No sensors, never arms, never moves.", source === "center"),
+      option("servotest", "Servo test", "Loops X sweeps, Y sweeps, a circle and diagonals until you unplug it. Silent. No sensors, never arms.", source === "servotest")));
+  choice.querySelector("details").open = ["bench", "center", "servotest"].includes(source);   /* never hide the selected one */
   const tune = el("p", {class: "help", text: `Installs: KP ${cfg.KP} · KI ${cfg.KI} · KD ${cfg.KD} · servo A ${cfg.SERVO_A_MIN_US}/${cfg.SERVO_A_CENTER_US}/${cfg.SERVO_A_MAX_US} µs · servo B ${cfg.SERVO_B_MIN_US}/${cfg.SERVO_B_CENTER_US}/${cfg.SERVO_B_MAX_US} µs · nose ${cfg.NOSE_AXIS} · LED ${cfg.LED_BRIGHTNESS_PCT} %`});
   if (!await confirmModal("Install on board", [choice, tune, el("p", {class: "help", text: "Plug the board in by USB-C. If it isn't in DFU mode yet, you'll be told how."})], "Install")) return;
   const image = document.querySelector('input[name="install-image"]:checked').value;
@@ -1074,7 +1103,7 @@ async function installOnBoard(source) {
         el("label", {class: "check"}, bench, " The board is on the bench, not in the rocket, and there is no motor near it.")], "Install pyro bench image")) return;
     if (!load.checked || !bench.checked) throw new Error("Tick both boxes to install the pyro bench image.");
   }
-  if (image === "flight" && benchOpen && !await confirmModal("Bench checks are not done", [el("p", {class: "warn-text", text: "The flight image arms itself when it stands still and upright. Finish the bench checks first unless you know what you're doing."})], "Install flight image anyway")) return;
+  if (image === "flight" && benchOpen && !await confirmModal("Bench checks are not done", [el("p", {class: "warn-text", text: "The flight image arms on the pad when you slide to arm in Live. Finish the bench checks first unless you know what you're doing."})], "Install flight image anyway")) return;
 
   installCancel = false;
   const ui = installDialog(`Installing the ${IMAGE_NAMES[image].toLowerCase()}`);

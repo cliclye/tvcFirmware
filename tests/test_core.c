@@ -74,7 +74,7 @@ static void test_flight_machine(void)
     input.now_ms = 300U;
     input.axial_acceleration_g = 0.2f;
     output = EasyTVC_FlightStep(&machine, &input);
-    assert(output.state == EASYTVC_FLIGHT_COAST);
+    assert(output.state == EASYTVC_FLIGHT_COAST && output.tvc_enabled);   /* burnout does not stop TVC */
 
     input.now_ms = 900U;
     input.vertical_speed_m_s = -1.0f;
@@ -98,10 +98,27 @@ static void test_flight_machine(void)
     input.vertical_speed_m_s = 0.1f;
     input.altitude_m = 1.0f;
     output = EasyTVC_FlightStep(&machine, &input);
-    assert(output.state == EASYTVC_FLIGHT_DESCENT);
+    assert(output.state == EASYTVC_FLIGHT_DESCENT && output.tvc_enabled);   /* TVC on all the way down */
     input.now_ms = 1902U;
     output = EasyTVC_FlightStep(&machine, &input);
-    assert(output.state == EASYTVC_FLIGHT_LANDED);
+    assert(output.state == EASYTVC_FLIGHT_LANDED && !output.tvc_enabled);   /* off only once landed */
+}
+
+/* LANDED (and so TVC off) needs slow AND near the pad's altitude when landed_max_altitude_m is set */
+static void test_landed_needs_low_altitude(void)
+{
+    EasyTVCFlightMachine m;
+    EasyTVCFlightConfig config = test_config();
+    config.landed_max_altitude_m = 30.0f;
+    EasyTVC_FlightInit(&m, &config, 0U);
+    m.state = EASYTVC_FLIGHT_DESCENT; m.launched = true;
+    EasyTVCFlightInput in = healthy_input(1000U);
+    in.vertical_speed_m_s = 0.0f; in.altitude_m = 80.0f;        /* hanging still, high up (apogee-ish) */
+    for (uint32_t t = 1000U; t <= 4000U; t += 100U) { in.now_ms = t; assert(EasyTVC_FlightStep(&m, &in).tvc_enabled); }
+    in.altitude_m = 2.0f;
+    EasyTVCFlightOutput o = {0};
+    for (uint32_t t = 4100U; t <= 4700U; t += 100U) { in.now_ms = t; o = EasyTVC_FlightStep(&m, &in); }
+    assert(o.state == EASYTVC_FLIGHT_LANDED && !o.tvc_enabled);
 }
 
 static void test_fault_on_unhealthy_sensors(void)
@@ -310,6 +327,7 @@ static void test_telemetry_and_app(void)
 
 int main(void)
 {
+    test_landed_needs_low_altitude();
     test_flight_machine();
     test_fault_on_unhealthy_sensors();
     test_pid();

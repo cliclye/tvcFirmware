@@ -27,3 +27,6 @@ uint32_t EasyTVC_Crc32(const void *data, size_t length);
 bool EasyTVC_SettingsEncode(const EasyTVCSettings *settings, uint8_t data[EASYTVC_SETTINGS_SIZE]);
 bool EasyTVC_SettingsDecode(EasyTVCSettings *settings, const uint8_t *data, size_t length);
 uint16_t EasyTVC_ServoPulse(const EasyTVCServoSettings *servo, float command);
+/* The same servo with its centre moved to `center_us` and both endpoints moved with it, so a trimmed
+ * mount keeps the same travel each way around its real centre (endpoints stay inside 900..2100). */
+EasyTVCServoSettings EasyTVC_ServoRecenter(const EasyTVCServoSettings *servo, uint16_t center_us);

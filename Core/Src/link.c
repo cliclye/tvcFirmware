@@ -66,6 +66,8 @@ bool EasyTVC_LinkSend(EasyTVCLink *link, const char *id, const char *payload)
 bool EasyTVC_LinkAllowed(const char *command, EasyTVCFlightState state)
 {
     if (!strcmp(command, "HELLO") || !strcmp(command, "PING")) return true;
+    /* DISARM also on the pad once armed; nothing else outside IDLE, and nothing at all after launch */
+    if (!strcmp(command, "DISARM")) return state == EASYTVC_FLIGHT_IDLE || state == EASYTVC_FLIGHT_ARMED;
     return state == EASYTVC_FLIGHT_IDLE;
 }
 

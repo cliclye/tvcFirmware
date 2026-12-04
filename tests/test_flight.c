@@ -136,7 +136,7 @@ static void test_full_flight(void)
         const float gyro_raw[3] = {gyro_bias_true[0], gyro_bias_true[1], gyro_bias_true[2]};
         vehicle_step(&v, t, a, gyro_raw, h);
         coast_seen = coast_seen || v.out.flight.state == EASYTVC_FLIGHT_COAST;
-        assert(!v.out.control.enabled);
+        assert(v.out.control.enabled);        /* TVC keeps steering through coast and descent */
         vz += (-0.3f * G - G) * DT_MS * 1e-3f;
         h += vz * DT_MS * 1e-3f;
     }
@@ -164,19 +164,20 @@ static void test_backup_timer_opens_chute_after_fault(void)
         vehicle_step(&v, t, a, zero, 0.0f);
     }
     assert(v.out.flight.state == EASYTVC_FLIGHT_BOOST);
-    /* Tumble past the tilt limit: TVC gives up, state machine goes FAULT. */
+    /* Tumble past the tilt limit: TVC keeps fighting (no FAULT, no give-up). */
     for (; t < 5000; t += DT_MS) {
         const float a[3] = {0, 0, 3.0f * G};
         const float g[3] = {2.0f, 0, 0};
         vehicle_step(&v, t, a, g, 0.0f);
     }
-    assert(v.out.flight.state == EASYTVC_FLIGHT_FAULT && !v.out.control.enabled);
+    assert(v.out.flight.state == EASYTVC_FLIGHT_BOOST && v.out.control.enabled && v.out.control.over_tilt);
     assert(!v.chute_open);
     for (; t < 15000 && !v.chute_open; t += DT_MS) {
         const float a[3] = {0, 0, 0};
         vehicle_step(&v, t, a, zero, 0.0f);
+        assert(v.out.control.enabled);          /* still steering until landed */
     }
-    assert(v.chute_open && v.chute_ms - v.launch_ms >= 7000 && v.chute_ms - v.launch_ms <= 7010);
+    assert(v.chute_open && v.chute_ms - v.launch_ms <= 7010);   /* apogee, or the backup timer at the latest */
 }
 
 /* Missed IMU reads in the middle of the burn (a failed SPI transfer reuses the last sample):
@@ -218,10 +219,13 @@ static void test_imu_dropout_in_boost(void)
         if (run == 0) {
             assert(v.out.flight.state == EASYTVC_FLIGHT_BOOST && v.out.control.enabled && !v.out.control.fault);
         } else {
-            assert(v.out.flight.state == EASYTVC_FLIGHT_FAULT && !v.out.control.enabled);
+            /* 150 ms: the FSM records FAULT, but TVC is still on and steering again */
+            assert(v.out.control.enabled && v.out.flight.tvc_enabled);
+            for (uint32_t end = t + 50; t < end; t += DT_MS) vehicle_step(&v, t, a, g, 0.0f);
+            assert(v.out.control.enabled && !v.out.control.fault && v.out.control.command[0] != 0.0f);
         }
     }
-    printf("flight: 15 ms IMU dropout in boost held the gimbal and kept TVC on; 150 ms gave up\n");
+    printf("flight: IMU dropouts in boost (15 ms, 150 ms) never switched TVC off\n");
 }
 
 /* A barometer that freezes in flight must not drag the speed estimate to zero (a false apogee
@@ -303,6 +307,28 @@ static void test_pad_safety(void)
     assert(v.out.flight.state == EASYTVC_FLIGHT_IDLE && !v.pad.armed && !v.chute_open);
 }
 
+/* Ground override (ARMOVR): arms at once even leaning and moving, keeps the bias, ignores tip-over;
+ * clearing it (DISARM) drops back to IDLE. */
+static void test_pad_override(void)
+{
+    Vehicle v;
+    vehicle_init(&v);
+    const float lean[3] = {G * sinf(0.4f), 0, G * cosf(0.4f)};
+    const float spin[3] = {0.3f, 0, 0};
+    uint32_t t = 0;
+    for (; t < 200; t += DT_MS) vehicle_step(&v, t, lean, spin, 0.0f);
+    assert(v.out.flight.state == EASYTVC_FLIGHT_IDLE);
+    v.pad.forced = true;
+    for (uint32_t end = t + 30; t < end; t += DT_MS) vehicle_step(&v, t, lean, spin, 0.0f);
+    assert(v.out.flight.state == EASYTVC_FLIGHT_ARMED && v.armed_ms == 0);   /* no new bias taken */
+    const float tipped[3] = {G * sinf(0.9f), 0, G * cosf(0.9f)};
+    for (uint32_t end = t + 1000; t < end; t += DT_MS) vehicle_step(&v, t, tipped, spin, 0.0f);
+    assert(v.out.flight.state == EASYTVC_FLIGHT_ARMED);                       /* tip-over ignored */
+    v.pad.forced = false;
+    for (uint32_t end = t + 1000; t < end; t += DT_MS) vehicle_step(&v, t, tipped, spin, 0.0f);
+    assert(v.out.flight.state == EASYTVC_FLIGHT_IDLE && !v.pad.armed);       /* override gone: tipped disarms */
+}
+
 int main(void)
 {
     test_imu_dropout_in_boost();
@@ -310,6 +336,7 @@ int main(void)
     test_full_flight();
     test_backup_timer_opens_chute_after_fault();
     test_pad_safety();
+    test_pad_override();
     puts("flight tests passed: arming, bias capture, launch, closed-loop TVC, apogee, chute");
     return 0;
 }

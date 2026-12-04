@@ -109,6 +109,8 @@ class FakeBoard:
         self.stored = None                            # what SETCFG put "on the card"
         self.pyro = {"channel": 0, "code": 0, "armed_at": 0.0}
         self.beeps = 0
+        self.arm = {"req": False, "ovr": False, "since": 0.0}   # ARM / ARMOVR / DISARM (main.c)
+        self.mode = 0                    # run mode (Core/Inc/run_mode.h): 0 flight, 1 bench, 2 centre, 3 servo test
 
     def servo_pulses(self, now: float) -> list[int]:
         """What Core/Src/servo_test.c would output on the pad right now (centred pad output + test)."""
@@ -146,8 +148,14 @@ class FakeBoard:
         if not req:
             return None
         seq, cmd, payload = req
-        if cmd not in groundlink.ALWAYS_ALLOWED and self.state != 0:
+        if cmd == "DISARM":
+            if self.state not in (0, 1):
+                return None
+        elif cmd not in groundlink.ALWAYS_ALLOWED and self.state != 0:
             return None                      # in flight: ignored, like the firmware
+        busy = ("SERVO", "SWEEP", "CENTER", "TRIM", "PYROARM", "PYROFIRE", "SETCFG", "CFGRESET")
+        if (self.arm["req"] or self.state == 1) and (cmd in busy or (cmd == "MODE" and payload != "-")):
+            return groundlink.encode_frame(seq, "ERR", "ARM_PENDING")
         c = self.config
         if cmd == "HELLO":
             reply = "EASYTVC,2,fake,0.3.0,sim"
@@ -211,6 +219,23 @@ class FakeBoard:
             if code != p["code"]:
                 return groundlink.encode_frame(seq, "ERR", "CODE")
             reply = f"{ch},{ms},1,0"                  # locked, like the real board until it is unlocked
+        elif cmd == "MODE":
+            if payload != "-":
+                if payload not in ("0", "1", "2", "3"):
+                    return groundlink.encode_frame(seq, "ERR", "PAYLOAD")
+                if int(payload) != self.mode and payload == "0":
+                    return groundlink.encode_frame(seq, "ERR", "POWER_CYCLE")
+                self.mode = int(payload)
+            reply = f"{self.mode},0"
+        elif cmd in ("ARM", "ARMOVR"):
+            if self.mode != 0:
+                return groundlink.encode_frame(seq, "ERR", "NOT_FLIGHT_MODE")
+            self.arm = {"req": True, "ovr": cmd == "ARMOVR", "since": time.monotonic()}
+            reply = f"1,{int(self.arm['ovr'])}"
+        elif cmd == "DISARM":
+            self.arm = {"req": False, "ovr": False, "since": 0.0}
+            self.state = 0
+            reply = "0,0"
         elif cmd == "BEEP":
             self.beeps += 1
             reply = "2000"
@@ -242,6 +267,9 @@ def stream_idle(board, tlm, sock, target, args, rng):
                     if reply and rng.random() >= args.loss:
                         sock.sendto(reply, sender)
             frames = []
+            a = board.arm
+            if a["req"] and board.state == 0 and (a["ovr"] or time.monotonic() - a["since"] >= 3.0):
+                board.state = 1                       # the pad qualified (3 s upright and still), or override
             if now >= next_tlm:
                 next_tlm += 0.1
                 pa, pb = board.servo_pulses(time.monotonic())
@@ -249,10 +277,11 @@ def stream_idle(board, tlm, sock, target, args, rng):
                 busy = g["mode"] != 0 or any(g["trim"])
                 frames.append(board.frame("TLM", format_tlm({**tlm, "ms": int(now * 1000), "pulse_us": [pa, pb, tlm["pulse_us"][2]],
                     "command": [servo_fraction(board.config, "a", pa), servo_fraction(board.config, "b", pb)],
-                    "flags": tlm["flags"] | (0x400 if busy else 0)})))
+                    "state": board.state, "flags": tlm["flags"] | (0x400 if busy else 0) | (0x100 if board.state == 1 else 0) |
+                    (0x800 if a["req"] else 0) | (0x1000 if a["ovr"] else 0)})))
             if now >= next_sys:
                 next_sys += 1.0
-                frames.append(board.frame("SYS", f"{int(now * 1000)},0,0,0,0,2010,3300,1,0,0,{int(bool(records))},{number},"
+                frames.append(board.frame("SYS", f"{int(now * 1000)},{(0, 1, 4, 5)[board.mode]},{board.state},{int(board.state == 1)},0,2010,3300,1,0,0,{int(bool(records))},{number},"
                                                  f"{records},0,0,7000,1800,0,0,0,0,0,0"))
             for f in frames:
                 if rng.random() >= args.loss:

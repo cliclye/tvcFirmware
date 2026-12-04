@@ -144,7 +144,7 @@ rocket back to vertical.
    because that pushes the tail back under the nose. Repeat for all four directions.
    - If the wrong servo responds to a lean, swap `SERVO_A_CHANNEL` and `SERVO_B_CHANNEL`.
    - If the right servo moves the wrong way, flip that servo's `DIRECTION` to `-1`.
-   - Past 25° of lean the gimbal centres. That's the in-flight give-up limit (`MAX_TILT_DEG`).
+   - Past 25° of lean the bench gimbal centres (a bench-only safety). In flight it keeps steering at any tilt.
 4. **Power test.** With the battery connected, push against the gimbal by hand while tilting the
    rocket around for 30 s. The blue LED must keep blinking steadily, and the power-up sweep
    must **not** run again (that would be a brownout reset). Then feel the 7805 on the back of
@@ -173,7 +173,7 @@ LED with a 1 kΩ resistor across the terminal (or a small bulb), never a real ig
 4. Repeat step 2 with it: the test LEDs still stay dark at power-up, reset and in DFU mode (hold
    BOOT and plug in USB: the pins are not driven by our firmware then, so this is the board's own
    pull-down being tested).
-5. Stand the board vertical and still until it arms (solid green, chirps), then give it a sharp upward
+5. In Studio, **Live → Slide to arm**, then stand the board vertical and still until it arms (solid green, chirps), then give it a sharp upward
    jerk so it detects a launch. The LED must light for the on-time at the backup time (or apogee +
    delay), exactly once, and the event log shows `CHARGE_FIRED`. Reboot: it must not light again.
    Quicker check without a flight: **Live → Pad tools → Pyro channel test** (IDLE, disarmed) pulses
@@ -203,15 +203,28 @@ moves the TVC servos. The parachute servo stays where it is, so it can't drop a 
    the stand.
 2. Connect the battery with the rocket still. You get a beep and the gimbal sweep, then the green LED
    blinks slowly. Every light and beep is explained in [flight-computer-manual.txt](flight-computer-manual.txt).
-3. **Hands off.** Once the rocket has stood vertical (within 10°) and still for 3 s, the green
+3. **Arm from Studio.** It does not arm by itself any more. In **Live**, slide **Slide to arm**.
+   Then, hands off: once the rocket has stood vertical (within 10°) and still for 3 s, the green
    LED goes **solid** and the buzzer chirps once a second. It is now **ARMED**. It also takes the
-   final gyro calibration from those 3 s.
-   - If it gets bumped or tipped more than 20° it disarms, and arms again once it's still.
+   final gyro calibration from those 3 s. TVC only starts when it detects the launch.
+   - **DISARM** (red button in Live) cancels the arm while the rocket is on the pad (IDLE or
+     ARMED). After liftoff the board ignores everything from the ground.
+   - If it gets bumped or tipped more than 20° it disarms, and arms again once it's still (the arm
+     request stays until you DISARM or power-cycle).
+   - **Override** (tick it before sliding, then confirm): arms at once even if the rocket is
+     leaning or moving, and won't disarm if it tips. It does **not** re-take the gyro calibration,
+     so use it only if the board was powered up standing still. Refused if the power-up
+     calibration failed.
+   - Power-cycling always comes back unarmed. Losing the link changes nothing on the board, so
+     without a link you can't arm: arm before you walk away.
    - **Red LED with a long beep every 2 s: do not launch.** That means the IMU failed, there's
      no SD card, the configuration is invalid, or this is a recovery boot. Power-cycle and
      check.
 4. Clear the area and launch. Launch is detected after 40 ms above `EASYTVC_LAUNCH_ACCEL_G` (1.8 g now)
-   along the nose, and TVC starts 80 ms later. It runs until burnout, then centres the gimbal.
+   along the nose, and TVC starts 80 ms later. It keeps steering through burnout, coast, apogee and
+   descent, and only stops once landing is confirmed (slow, within 30 m of the pad's altitude, for 2 s).
+   If the sensor data drops out for more than 100 ms the gimbal centres, and steering resumes the
+   moment the data is back. Nothing in the air switches TVC off for good.
 5. Recovery fires at detected apogee, or at the latest the backup time after launch (5.8 s now): the
    release servo if one is configured, and the ejection charge on P1/P3 only once the pyro outputs are
    unlocked (see "Pyro bench test"). **Set the backup to your simulated apogee time + about 0.5 s.**
@@ -281,8 +294,8 @@ flight rolls past 720°/s: look for what's twisting it (a launch lug, a crooked 
 Manual. The flight software still runs the pad arming, launch detection and parachute, but the
 servo pulses come from the stick (drag it, or hold W A S D / arrow keys; Sensitivity scales the
 throw). Switch back to Auto and the controller takes over from wherever the rocket is, but if the
-tilt is already past MAX_TILT_DEG (25°) the firmware's give-up latch centres the motor, just as it
-would in a real flight. The rocket is unstable, so hand-flying it is hard: that's the point.
+tilt is already past MAX_TILT_DEG (25°) the run counts as lost (the firmware keeps steering, as it
+would in a real flight). The rocket is unstable, so hand-flying it is hard: that's the point.
 
 What the model found for the default E12 rocket (610 mm, 66 mm tube, 150 mm ogive):
 - **Without nose weight it can't be flown**: CG 401 mm, CP 70 mm (−5 cal), pivot only 164 mm

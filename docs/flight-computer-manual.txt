@@ -157,6 +157,19 @@ Nothing in this firmware has flown yet.
   RED blinking fast (2 per second) all the time + a short chirp every 5 s = pyro outputs
   LIVE. The test LEDs on P1/P3 must stay DARK except during a pulse you start in Studio.
 
+5f2. BOARD MODES (one firmware, switched from Studio)
+  The flight image is the only firmware you need. Every power-up starts in FLIGHT mode. While the
+  board is idle on the pad, Studio -> Live -> BOARD MODE switches it to a test mode:
+    BENCH         never arms; the gimbal follows the board's tilt (check servo directions by hand).
+    SERVO CENTRE  never arms; both TVC servos hold their centre (fit horns and linkages).
+    SERVO TEST    never arms; loops X sweeps, Y sweeps, circles and diagonals.
+  Rules:  - modes change only while IDLE and not armed, and never after an abnormal reset;
+          - the radio can only take the board OUT of Flight. To fly, power-cycle the board;
+          - losing the link changes nothing: the mode stays until the next power cycle.
+  Lights in a test mode: blue blinking, green solid in Servo centre / while the servos are driven.
+  CAUTION: because it starts in Flight mode, it can arm on the bench if it stands upright and
+  still for 3 s. Pick a test mode first, or keep it lying down.
+
 5g. SERVO CENTRE IMAGE
   Power-up: red, green, blue (silent, no beep). Then GREEN SOLID (holding centre) and BLUE blinking.
   Every servo header is held at 1500 us, except the two TVC servos, which use their centre from

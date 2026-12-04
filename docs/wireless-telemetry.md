@@ -55,7 +55,7 @@ graphs, 3D replay of flight logs and sensor tests, CSV).
 - **Arming**: automatic on the pad after `ARM_HOLD_MS` vertical and still (`pad_arm.c`); tipping past
   `DISARM_TILT_DEG` disarms. There is no arm command anywhere.
 - **Launch**: |a| ≥ `LAUNCH_ACCEL_G` (now 1.8 g) and axial ≥ half of it for `LAUNCH_CONFIRM_MS`.
-  TVC on after `TVC_ENABLE_DELAY_MS`; TVC only in BOOST; gives up past `MAX_TILT_DEG`.
+  TVC on after `TVC_ENABLE_DELAY_MS` and stays on until LANDED (never gives up in the air).
 - **Burnout** → COAST on low axial acceleration. **Apogee**: vertical speed ≤ 0 after the minimum
   time, or the failsafe time.
 - **Recovery**: parachute **servo** on channel 3 opens at APOGEE/DESCENT/LANDED or `CHUTE_BACKUP_MS`

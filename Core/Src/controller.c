@@ -42,20 +42,35 @@ EasyTVCControlOutput EasyTVC_ControllerStep(EasyTVCController *c,
     /* Only latch while TVC is actually commanded. A glitch while sitting on the pad (a slow
      * barometer retry, one missed IMU read) used to latch here forever, and the flight then went
      * straight to FAULT with a centred gimbal at the moment of launch. */
-    if (boost_enabled) {
-        if (!config_ok || !attitude_ok || !physical_arm ||
-            vertical < cosf(s->maximum_tilt_deg * 0.01745329252f)) c->fault_latched = true;
-        if (!sample_ok) {
-            if (!c->holding) { c->holding = true; c->hold_since_ms = now_ms; c->held_s = 0.0f; }
-            if ((uint32_t)(now_ms - c->hold_since_ms) >= EASYTVC_CONTROL_HOLD_MS) c->fault_latched = true;
-        }
+    /* Nothing here switches TVC off for the rest of the flight any more. Past the tilt limit it
+     * keeps steering (centring a finless rocket can only make it worse) and reports it. Bad data
+     * holds the last command for EASYTVC_CONTROL_HOLD_MS, then centres, and steering resumes the
+     * moment good samples return. */
+    bool lost = false;
+    if (boost_enabled && !valid) {
+        if (!c->holding) { c->holding = true; c->hold_since_ms = now_ms; c->held_s = 0.0f; }
+        lost = (uint32_t)(now_ms - c->hold_since_ms) >= EASYTVC_CONTROL_HOLD_MS;
     }
     if (sample_ok) {
         c->sample_seen = true;
         c->last_sample_ms = sample_ms;
     }
-    out.enabled = config_ok && physical_arm && boost_enabled && !c->fault_latched;
-    out.fault = c->fault_latched;
+    const bool over_tilt = boost_enabled && attitude_ok && vertical < cosf(s->maximum_tilt_deg * 0.01745329252f);
+    out.enabled = config_ok && physical_arm && boost_enabled;
+    out.fault = boost_enabled && (lost || !config_ok || !physical_arm);   /* status, not a switch */
+    out.over_tilt = over_tilt;
+    if (out.enabled && lost) {
+        /* data gone too long: centre and forget the PID state; resume when samples are back */
+        for (unsigned i = 0; i < 2; ++i) {
+            EasyTVC_PidReset(&c->axis[i]);
+            out.command[i] = 0.0f;
+            c->last_command[i] = 0.0f;
+            out.pulse_us[i] = EasyTVC_ServoPulse(&s->servo[i], 0.0f);
+        }
+        c->roll_rate_valid = false;
+        c->sample_seen = false;   /* the next good sample starts fresh, however long the gap was */
+        return out;
+    }
     if (out.enabled && !valid) {
         /* soft fault inside the hold window: keep steering on the last command */
         if (isfinite(dt_s) && dt_s > 0.0f) c->held_s += fminf(dt_s, 0.05f);

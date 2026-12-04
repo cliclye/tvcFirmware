@@ -33,6 +33,7 @@ void EasyTVC_FlightInit(EasyTVCFlightMachine *machine,
     machine->landed_candidate_ms = now_ms;
     machine->launch_candidate_active = false;
     machine->landed_candidate_active = false;
+    machine->launched = false;
     machine->drogue_requested = false;
     machine->main_requested = false;
     machine->unhealthy_active = false;
@@ -108,6 +109,7 @@ EasyTVCFlightOutput EasyTVC_FlightStep(EasyTVCFlightMachine *machine,
                                         machine->launch_candidate_ms,
                                         machine->config.launch_confirm_ms)) {
                 machine->launch_ms = input->now_ms;
+                machine->launched = true;
                 transition(machine, EASYTVC_FLIGHT_BOOST, input->now_ms);
             }
         } else {
@@ -157,7 +159,9 @@ EasyTVCFlightOutput EasyTVC_FlightStep(EasyTVCFlightMachine *machine,
             main_event = true;
         }
 
-        if (absolute_value(input->vertical_speed_m_s) <= machine->config.landed_speed_m_s) {
+        if (absolute_value(input->vertical_speed_m_s) <= machine->config.landed_speed_m_s &&
+            (machine->config.landed_max_altitude_m <= 0.0f ||
+             input->altitude_m <= machine->config.landed_max_altitude_m)) {
             if (!machine->landed_candidate_active) {
                 machine->landed_candidate_active = true;
                 machine->landed_candidate_ms = input->now_ms;
@@ -185,7 +189,11 @@ EasyTVCFlightOutput EasyTVC_FlightStep(EasyTVCFlightMachine *machine,
     output.state = machine->state;
     output.log_active = machine->state != EASYTVC_FLIGHT_IDLE &&
                         machine->state != EASYTVC_FLIGHT_LANDED;
-    output.tvc_enabled = machine->state == EASYTVC_FLIGHT_BOOST &&
+    /* TVC steers from launch (+ the enable delay) through boost, coast, apogee, descent and even
+     * FAULT, and only stops once LANDED is confirmed: a finless rocket with a centred gimbal just
+     * tumbles, so no state change in the air may switch it off. (Bad data is handled in the
+     * controller: hold, then centre, then resume as soon as the data is good again.) */
+    output.tvc_enabled = machine->launched && machine->state != EASYTVC_FLIGHT_LANDED &&
                          elapsed_at_least(input->now_ms,
                                           machine->launch_ms,
                                           machine->config.tvc_enable_delay_ms);

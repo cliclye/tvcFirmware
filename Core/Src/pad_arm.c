@@ -40,6 +40,11 @@ bool EasyTVC_PadArmStep(EasyTVCPadArm *pad, const EasyTVCPadArmConfig *config,
                              pad->accel_lp[2] > lp_norm * config->cos_arm_tilt;
         const bool quiet = pad->filter_ready && pad->gyro_lp < config->still_gyro_rad_s &&
                            gyro_norm < 4.0f * config->still_gyro_rad_s;
+        if (pad->forced) {
+            pad->still_active = false;
+            if (ready && fresh) pad->armed = true;   /* no hold, no new bias: see pad_arm.h */
+            return false;
+        }
         if (!(ready && fresh && upright && quiet)) {
             pad->still_active = false;
             return false;
@@ -72,7 +77,7 @@ bool EasyTVC_PadArmStep(EasyTVCPadArm *pad, const EasyTVCPadArmConfig *config,
             return false;
         }
         const bool tipped = accel_norm > 0.3f * GRAVITY && accel[2] < accel_norm * config->cos_disarm_tilt;
-        if (!tipped || !fresh) {
+        if (!tipped || !fresh || pad->forced) {
             pad->tip_active = false;
         } else if (!pad->tip_active) {
             pad->tip_active = true;

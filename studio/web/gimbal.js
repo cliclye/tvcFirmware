@@ -159,7 +159,7 @@ function drawGimbal(now) {
   cylinder(G.motorR, G.motorBottom, G.motorTop, 20, [125, 125, 138, 0.45], inner);   /* see-through so both linkages stay visible */
   cylinder(G.motorR * 0.55, G.motorBottom - 6, G.motorBottom, 14, [70, 70, 80], inner);
   ring(G.motorR + 3, 4, pal().term ? [255, 59, 48] : [232, 120, 52], inner);
-  ring(G.motorR + 10, 4, pal().term ? [215, 215, 215] : [106, 76, 229], outer);
+  ring(G.motorR + 10, 4, pal().term ? [215, 215, 215] : [88, 86, 214], outer);
   /* pivot pins: outer ring on the airframe along X, inner ring on the outer ring along Y */
   seg([-(G.motorR + 18), 0, 0], [G.motorR + 18, 0, 0], pal().text, 3);
   seg(outer([0, -(G.motorR + 12), 0]), outer([0, G.motorR + 12, 0]), pal().text, 3);

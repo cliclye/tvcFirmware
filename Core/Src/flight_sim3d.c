@@ -567,7 +567,10 @@ static void sim_step(Sim *s, float *rows, unsigned max_rows, unsigned *row_count
             s->launch_ms = now_ms;
             s->summary[SIM3D_SUM_LAUNCH_T] = t - p[SIM3D_IGNITION_S];
         }
-        if (out.control.fault) s->summary[SIM3D_SUM_TVC_FAULT] = 1.0f;
+        /* "lost it": data gone, or past the tilt limit under thrust (in coast the rocket arcs over
+         * near apogee and under the chute it hangs sideways: both normal) */
+        if (out.control.fault || (out.control.over_tilt && out.flight.state == EASYTVC_FLIGHT_BOOST))
+            s->summary[SIM3D_SUM_TVC_FAULT] = 1.0f;
         if (out.control.enabled) {
             if (s->summary[SIM3D_SUM_TVC_ON_T] < 0) s->summary[SIM3D_SUM_TVC_ON_T] = t - p[SIM3D_IGNITION_S];
             ++s->tvc_ticks;

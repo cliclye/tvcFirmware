@@ -5,8 +5,7 @@
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <title>EasyTVC Studio</title>
   <link rel="stylesheet" href="/style.css">
-  <link rel="stylesheet" href="/terminal.css">
-  <script defer src="/app.js"></script>
+    <script defer src="/app.js"></script>
   <script defer src="/launch.js"></script>
   <script defer src="/sim3d.js"></script>
   <script defer src="/gimbal.js"></script>
@@ -15,44 +14,38 @@
 </head>
 <body>
   <aside class="sidebar">
-    <div class="brand"><span class="brand-mark">↗</span><div>EasyTVC<span>STUDIO / 02</span></div></div>
+    <div class="brand"><span class="brand-mark"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2c3 2.5 4.5 6 4.5 10.5L15 17H9l-1.5-4.5C7.5 8 9 4.5 12 2z"/><circle cx="12" cy="9.5" r="1.6"/><path d="M9 17l-1 4M15 17l1 4M12 17v4"/></svg></span><div><b>EasyTVC</b><small>Flight Studio</small></div></div>
     <nav aria-label="Workspace">
       <div class="nav-group">Design</div>
-      <button class="nav-item selected" data-tab="rocket">⚙ <span>Rocket setup</span></button>
-      <button class="nav-item" data-tab="tune">⌁ <span>Tuning lab</span></button>
+      <button class="nav-item selected" data-tab="rocket"><i class="ico"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6h10M18 6h2M4 12h4M12 12h8M4 18h12M20 18h0"/><circle cx="16" cy="6" r="2"/><circle cx="10" cy="12" r="2"/><circle cx="18" cy="18" r="2"/></svg></i><span>Rocket setup</span></button>
+      <button class="nav-item" data-tab="tune"><i class="ico"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12h3l3-7 4 14 3-7h5"/></svg></i><span>Tuning lab</span></button>
       <div class="nav-group">Test</div>
-      <button class="nav-item" data-tab="sim3d">◭ <span>3D flight sim</span></button>
-      <button class="nav-item" data-tab="flash">⇩ <span>Board</span></button>
-      <button class="nav-item" data-tab="live">◉ <span>Live</span></button>
+      <button class="nav-item" data-tab="sim3d"><i class="ico"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l8 4.5v9L12 21l-8-4.5v-9z"/><path d="M12 12l8-4.5M12 12v9M12 12L4 7.5"/></svg></i><span>3D flight sim</span></button>
+      <button class="nav-item" data-tab="flash"><i class="ico"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><rect x="6" y="6" width="12" height="12" rx="2"/><path d="M9 2v4M15 2v4M9 18v4M15 18v4M2 9h4M2 15h4M18 9h4M18 15h4"/></svg></i><span>Board</span></button>
+      <button class="nav-item" data-tab="live"><i class="ico"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="2"/><path d="M8.5 8.5a5 5 0 000 7M15.5 8.5a5 5 0 010 7M5.6 5.6a9 9 0 000 12.8M18.4 5.6a9 9 0 010 12.8"/></svg></i><span>Live</span><b id="iss-badge" class="nav-badge" hidden>0</b></button>
       <div class="nav-group">Fly</div>
-      <button class="nav-item" data-tab="checklist">✓ <span>Launch checklist</span></button>
-      <button class="nav-item" data-tab="logs">≋ <span>Flight logs</span></button>
+      <button class="nav-item" data-tab="checklist"><i class="ico"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5l4.5 4.5L19 7"/></svg></i><span>Launch checklist</span></button>
+      <button class="nav-item" data-tab="logs"><i class="ico"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 20V10M12 20V4M19 20v-7"/></svg></i><span>Flight logs</span></button>
       <div class="nav-group">Help</div>
-      <button class="nav-item" data-tab="guide">⊞ <span>Guide</span></button>
+      <button class="nav-item" data-tab="guide"><i class="ico"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 5a2 2 0 012-2h13v16H6a2 2 0 00-2 2z"/><path d="M4 19V5"/></svg></i><span>Guide</span></button>
     </nav>
-    <button id="install-board" class="primary install-button">⇩ Install on board</button>
-    <button id="install-sensortest" class="install-button sensor-test-button" title="Install a firmware that checks every sensor and logs all readings to SD">◎ Sensor test</button>
-    <button id="install-center" class="install-button sensor-test-button" title="Install a firmware that just holds every servo at its centre (for fitting horns and linkages)">⊕ Centre servos</button>
-    <button id="install-servotest" class="install-button sensor-test-button" title="Install a firmware that loops X, Y, circle and diagonal servo motion until unplugged">↻ Servo test</button>
-    <div class="sidebar-go" id="sidebar-go"><span class="go-light"></span><div><strong>NO-GO</strong><p>Open the launch checklist.</p></div></div>
-    <div class="theme-switch" role="group" aria-label="Appearance"><button data-theme-choice="light">Light</button><button data-theme-choice="dark">Dark</button><button data-theme-choice="terminal">Term</button><button data-theme-choice="system">System</button></div>
-    <div class="sidebar-note"><span class="dot"></span> Runs on your Mac<p>Nothing leaves this computer.</p></div>
-    <button id="quit" class="quiet">Quit Studio ↗</button>
+    <div class="side-bottom">
+      <div class="sidebar-go" id="sidebar-go" data-tab="checklist"><span class="go-light"></span><div><strong>NO-GO</strong><p>Open the launch checklist.</p></div></div>
+      <button id="install-board" class="primary install-button"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4v11M7 10.5l5 5 5-5M5 20h14"/></svg>Install on board</button>
+      <details class="side-more"><summary>Other firmware</summary><div class="side-more-list">
+        <button id="install-sensortest" title="Install a firmware that checks every sensor and logs all readings to SD">Sensor test</button>
+        <button id="install-center" title="Install a firmware that just holds every servo at its centre (for fitting horns and linkages)">Centre servos</button>
+        <button id="install-servotest" title="Install a firmware that loops X, Y, circle and diagonal servo motion until unplugged">Servo test</button></div></details>
+      <div class="side-row"><div class="theme-switch" role="group" aria-label="Appearance"><button data-theme-choice="light">Light</button><button data-theme-choice="dark">Dark</button><button data-theme-choice="system">Auto</button></div>
+        <button id="quit" class="quiet" title="Quit Studio">Quit</button></div>
+    </div>
   </aside>
   <main>
-    <div class="term-head" aria-hidden="true"><pre class="ascii-logo">███████╗ █████╗ ███████╗██╗   ██╗████████╗██╗   ██╗ ██████╗
-██╔════╝██╔══██╗██╔════╝╚██╗ ██╔╝╚══██╔══╝██║   ██║██╔════╝
-█████╗  ███████║███████╗ ╚████╔╝    ██║   ██║   ██║██║
-██╔══╝  ██╔══██║╚════██║  ╚██╔╝     ██║   ╚██╗ ██╔╝██║
-███████╗██║  ██║███████║   ██║      ██║    ╚████╔╝ ╚██████╗
-╚══════╝╚═╝  ╚═╝╚══════╝   ╚═╝      ╚═╝     ╚═══╝   ╚═════╝</pre>
-      <div class="term-lines"><div>EASYTVC_STUDIO V0.2.0 — FLIGHT SYSTEMS 2026</div><div class="dim">NAVIGATE WITH MOUSE · SELECT A COMMAND ON THE LEFT</div>
-      <div><span class="ok">◆</span> EASYTVC V0.1 FLIGHT COMPUTER — STM32F405 · BMI088 · BME280</div></div></div>
-    <header><span class="eyebrow">FLIGHT SYSTEMS / EASYTVC v0.1</span><span id="connection-badge" class="badge">BOARD · NOT CONNECTED</span></header>
+    <header><span class="eyebrow">EasyTVC v0.1 · STM32F405 · BMI088 · BME280</span><span id="connection-badge" class="badge">Board not connected</span></header>
     <div id="notice" role="status" aria-live="polite" hidden></div>
 
     <section id="rocket" class="tab">
-      <div class="page-title"><div><h1>Your rocket.</h1><p>Everything the firmware needs to know, written straight into <code>Core/Inc/vehicle_config.h</code>.</p></div>
+      <div class="page-title"><div><h1>Rocket setup</h1><p>Everything the firmware needs to know, written straight into <code>Core/Inc/vehicle_config.h</code>.</p></div>
         <div class="title-actions"><span id="rocket-dirty" class="chip" hidden>Unsaved changes</span><button id="rocket-revert" class="quiet">Revert</button><button id="rocket-save">Save</button><button id="rocket-install" class="primary">Save &amp; install on board <span>↗</span></button></div></div>
       <div id="rocket-banner" class="banner"><strong>Loading</strong><span>Reading vehicle_config.h…</span></div>
       <div class="section-index" role="navigation" aria-label="Rocket setup sections"><span class="eyebrow">JUMP TO</span>
@@ -60,26 +53,26 @@
         <button data-jump="rs-recovery">Recovery</button><button data-jump="rs-vehicle">Vehicle &amp; parts</button><button data-jump="rs-linkage">TVC linkage</button><button data-jump="rs-firmware">Firmware</button></div>
       <div class="workspace-grid">
         <div class="controls">
-          <article id="rs-outputs" class="card"><div class="card-heading"><div><span class="eyebrow">00 / WIRING</span><h2>Board outputs</h2></div><span class="chip">4 servo · 3 pyro</span></div>
+          <article id="rs-outputs" class="card"><div class="card-heading"><div><span class="eyebrow">WIRING</span><h2>Board outputs</h2></div><span class="chip">4 servo · 3 pyro</span></div>
             <p class="help">Set what is plugged into each header. Picking a job that another header has swaps the two. Servo headers S1–S4 are the 3-pin rows; pyro terminals P1–P3 are the screw terminals on top.</p>
             <div id="cfg-outputs" class="outputs"></div></article>
-          <article id="rs-mounting" class="card"><div class="card-heading"><div><span class="eyebrow">01 / MOUNTING</span><h2>IMU &amp; TVC servos</h2></div><span class="chip">Bench-checked</span></div>
+          <article id="rs-mounting" class="card"><div class="card-heading"><div><span class="eyebrow">MOUNTING</span><h2>IMU &amp; TVC servos</h2></div><span class="chip">Bench-checked</span></div>
             <p class="help">Nose axis: the sensor axis that points at the nose. Check it with the rocket standing nose-up: <em>Live → Pad tools</em>, or a sensor test replayed from <em>Flight logs</em>. Servo A tilts the motor about body X, servo B about body Y. Set MIN/MAX at the gimbal's mechanical stops.</p>
             <div id="cfg-mount"></div></article>
-          <article id="rs-control" class="card"><div class="card-heading"><div><span class="eyebrow">02 / CONTROL</span><h2>Controller gains</h2></div><span class="chip">Both axes</span></div>
+          <article id="rs-control" class="card"><div class="card-heading"><div><span class="eyebrow">CONTROL</span><h2>Controller gains</h2></div><span class="chip">Both axes</span></div>
             <p class="help">Output is a fraction of full gimbal travel per radian of tilt. Try changes in the Tuning lab first.</p>
             <div id="cfg-control" class="field-grid"></div></article>
-          <article id="rs-launch" class="card"><div class="card-heading"><div><span class="eyebrow">03 / LAUNCH</span><h2>Arming &amp; launch detection</h2></div></div>
-            <p class="help">The flight image arms after standing vertical and still for the hold time, and disarms if it's tipped past the disarm angle.</p>
+          <article id="rs-launch" class="card"><div class="card-heading"><div><span class="eyebrow">LAUNCH</span><h2>Arming &amp; launch detection</h2></div></div>
+            <p class="help">After you slide to arm in Live, the flight image arms once it has stood vertical and still for the hold time, and disarms if it's tipped past the disarm angle.</p>
             <div id="cfg-launch" class="field-grid"></div></article>
-          <article id="rs-recovery" class="card"><div class="card-heading"><div><span class="eyebrow">04 / RECOVERY</span><h2>Parachute deployment</h2></div></div>
+          <article id="rs-recovery" class="card"><div class="card-heading"><div><span class="eyebrow">RECOVERY</span><h2>Parachute deployment</h2></div></div>
             <p id="cfg-recovery-method" class="recovery-method"></p>
             <p class="help">Set the backup from the apogee estimate on the right (apogee + ~0.5 s). Nothing deploys before launch is detected. After an unexpected reboot the servo opens but the charge never fires, since the board can't tell the pad from the air.</p>
             <div id="cfg-recovery-lock" class="assessment" hidden></div>
             <div id="cfg-recovery" class="field-grid"></div></article>
         </div>
         <div class="results">
-          <article id="rs-vehicle" class="card"><div class="card-heading"><div><span class="eyebrow">05 / VEHICLE</span><h2>Mass, thrust &amp; apogee</h2></div><span class="chip">Planning only</span></div>
+          <article id="rs-vehicle" class="card"><div class="card-heading"><div><span class="eyebrow">VEHICLE</span><h2>Mass, thrust &amp; apogee</h2></div><span class="chip">Planning only</span></div>
             <p class="help">Weigh the real parts and replace these numbers. The motor preset is approximate, so check the motor's published data (e.g. thrustcurve.org).</p>
             <div id="vehicle-motor" class="field-grid"></div>
             <div id="vehicle-curve" class="vehicle-curve"></div>
@@ -93,28 +86,28 @@
             <div id="vehicle-results" class="metrics wide"></div>
             <div id="vehicle-checks"></div>
             <button id="use-backup" class="quiet">Use estimated apogee time + 0.5 s as parachute backup</button></article>
-          <article id="rs-linkage" class="card"><div class="card-heading"><div><span class="eyebrow">06 / TVC LINKAGE</span><h2>Servo &amp; gimbal geometry</h2></div><span class="chip">mm</span></div>
+          <article id="rs-linkage" class="card"><div class="card-heading"><div><span class="eyebrow">TVC LINKAGE</span><h2>Servo &amp; gimbal geometry</h2></div><span class="chip">mm</span></div>
             <p class="help">Measure the real horn and lever holes with calipers. The 3D flight sim and the gimbal view use these numbers.</p>
             <div id="gim-geometry" class="field-grid"></div>
             <p id="gim-note" class="help"></p>
             <h3 class="sub">Travel at your endpoints</h3><table id="gim-table" class="gim-table"></table></article>
-          <article id="rs-firmware" class="card"><div class="card-heading"><div><span class="eyebrow">07 / FIRMWARE</span><h2>Build status</h2></div></div>
+          <article id="rs-firmware" class="card"><div class="card-heading"><div><span class="eyebrow">FIRMWARE</span><h2>Build status</h2></div></div>
             <div id="rocket-build" class="assessment">—</div><button data-goto="flash" class="quiet">Go to Board ↗</button></article>
         </div>
       </div>
     </section>
     <section id="tune" class="tab" hidden>
-      <div class="page-title"><div><h1>Tune on your rocket.</h1><p>Gains are tested on the rocket from <strong>Rocket setup</strong>, flown in the 3D sim with the real flight software, in random weather and with the hardware worse than the model says.</p></div>
+      <div class="page-title"><div><h1>Tuning lab</h1><p>Gains are tested on the rocket from <strong>Rocket setup</strong>, flown in the 3D sim with the real flight software, in random weather and with the hardware worse than the model says.</p></div>
         <div class="title-actions"><button id="tl-auto">Auto-tune</button><button id="tl-test" class="primary">Test these gains <span>↗</span></button></div></div>
       <div id="tl-progress" class="tl-progress" hidden><div class="progress-bar"><i id="tl-bar"></i></div><span id="tl-stage" class="help-inline"></span><button id="tl-cancel" class="small quiet">Cancel</button></div>
       <div class="workspace-grid tl-grid">
         <div class="controls">
-          <article class="card"><div class="card-heading"><div><span class="eyebrow">01 / GAINS</span><h2>Controller gains</h2></div><span id="tl-source" class="chip">—</span></div>
+          <article class="card"><div class="card-heading"><div><span class="eyebrow">GAINS</span><h2>Controller gains</h2></div><span id="tl-source" class="chip">—</span></div>
             <p class="help">Both gimbal axes use the same gains. The output is a fraction of full gimbal travel per radian of tilt.</p>
             <div id="tl-gains" class="field-grid"></div>
             <div class="actions"><button id="tl-revert" class="quiet">Back to Rocket setup's</button><button id="tl-use" class="primary">Use in Rocket setup</button></div>
             <p id="tl-rocket" class="help mono"></p></article>
-          <article class="card"><div class="card-heading"><div><span class="eyebrow">02 / WHAT IS TESTED</span><h2>Flights and stress cases</h2></div></div>
+          <article class="card"><div class="card-heading"><div><span class="eyebrow">WHAT IS TESTED</span><h2>Flights and stress cases</h2></div></div>
             <ul class="tl-list"><li><strong>Nominal flight</strong>: the conditions set on the 3D flight sim page.</li>
               <li><strong>40 random flights</strong>: wind, gusts, misalignment, pad lean, thrust ±5 %, CG ±5 mm, inertia ±10 %, roll.</li>
               <li><strong>Stress cases</strong>: servos 2× slower, twice the slop, motor 12 % weak, 60 g heavier, and all of them together.</li>
@@ -138,20 +131,20 @@
       <div class="profile-bar"><label>PROFILE <input id="profile-name" maxlength="80" aria-label="Profile name"></label><div><button id="import">Import</button><button id="export">Save profile ↓</button><button id="reset" class="quiet">Reset</button></div><input id="file" type="file" accept="application/json,.json" hidden></div>
       <div class="workspace-grid">
         <div class="controls">
-          <article class="card"><div class="card-heading"><div><span class="eyebrow">01 / CONTROL</span><h2>Gimbal tuning</h2></div><span class="chip">200 Hz model</span></div><p class="help">Body +Z points toward the nose. Axis X and Y are the two tilt rotations; axial spin is uncontrolled.</p><div id="axes"></div><label class="inline-field">Tilt cutoff <span><input id="maximum-tilt" type="number" min="5" max="45" step="1"> °</span></label></article>
-          <article class="card"><div class="card-heading"><div><span class="eyebrow">02 / CONDITIONS</span><h2>Wind &amp; weather</h2></div><span class="weather-icon">≋</span></div><div id="conditions"></div><label class="check"><input id="wet" type="checkbox"> Rain, condensation, or wet hardware</label><details><summary>Your operating limits</summary><div id="weather-limits"></div><label class="check"><input id="validated" type="checkbox"> These limits were independently validated for my vehicle.</label></details><div id="weather-result" class="assessment">Operating limits are unvalidated.</div><p class="help">Wind inputs change the simulated disturbance. Gains do not change automatically. No setting provides all-weather capability.</p></article>
+          <article class="card"><div class="card-heading"><div><span class="eyebrow">CONTROL</span><h2>Gimbal tuning</h2></div><span class="chip">200 Hz model</span></div><p class="help">Body +Z points toward the nose. Axis X and Y are the two tilt rotations; axial spin is uncontrolled.</p><div id="axes"></div><label class="inline-field">Tilt cutoff <span><input id="maximum-tilt" type="number" min="5" max="45" step="1"> °</span></label></article>
+          <article class="card"><div class="card-heading"><div><span class="eyebrow">CONDITIONS</span><h2>Wind &amp; weather</h2></div><span class="weather-icon">≋</span></div><div id="conditions"></div><label class="check"><input id="wet" type="checkbox"> Rain, condensation, or wet hardware</label><details><summary>Your operating limits</summary><div id="weather-limits"></div><label class="check"><input id="validated" type="checkbox"> These limits were independently validated for my vehicle.</label></details><div id="weather-result" class="assessment">Operating limits are unvalidated.</div><p class="help">Wind inputs change the simulated disturbance. Gains do not change automatically. No setting provides all-weather capability.</p></article>
         </div>
         <div class="results">
           <article class="card chart-card"><div class="card-heading"><div><span class="eyebrow">RESPONSE PREVIEW</span><h2>How does it settle?</h2></div><div class="legend"><span class="x">● Axis X</span><span class="y">● Axis Y</span></div></div><div class="chart-wrap"><canvas id="chart" aria-label="Simulated tilt versus time" role="img"></canvas><span id="chart-hint">Run the model to see the response.</span></div><div class="chart-foot"><span id="chart-caption">Tilt · degrees / time · seconds</span><button id="csv" class="quiet" disabled>Export CSV ↓</button></div><div class="metrics"><div><span>PEAK TILT</span><strong id="peak">—</strong></div><div><span>FINAL TILT</span><strong id="final">—</strong></div><div><span>AT OUTPUT LIMIT</span><strong id="saturation">—</strong></div></div><div id="simulation-status" class="assessment">Ready for a simulated bench run.</div><p class="help">Uses the C firmware controller. Constant thrust, two-axis rotational dynamics, servo lag, and a simplified wind torque. It does not predict trajectory, stability through burnout, vibration, battery behavior, or hardware reliability.</p></article>
-          <article class="card"><div class="card-heading"><div><span class="eyebrow">03 / VEHICLE</span><h2>Model assumptions</h2></div><span class="chip">Example values</span></div><p class="help">Replace these with measured vehicle and actuator data. Simulation assumes servo directions produce the correct torque; prove those directions on the bench.</p><div id="plant" class="field-grid"></div></article>
-          <article class="card"><div class="card-heading"><div><span class="eyebrow">04 / ACTUATORS</span><h2>Servo calibration</h2></div><span class="chip">Profile only</span></div><p class="help">Choose separate output channels and measured pulse limits. Editing these fields does not move hardware. A proper 5 V servo supply is required; USB power alone is not established as sufficient.</p><div id="servos"></div></article>
+          <article class="card"><div class="card-heading"><div><span class="eyebrow">VEHICLE</span><h2>Model assumptions</h2></div><span class="chip">Example values</span></div><p class="help">Replace these with measured vehicle and actuator data. Simulation assumes servo directions produce the correct torque; prove those directions on the bench.</p><div id="plant" class="field-grid"></div></article>
+          <article class="card"><div class="card-heading"><div><span class="eyebrow">ACTUATORS</span><h2>Servo calibration</h2></div><span class="chip">Profile only</span></div><p class="help">Choose separate output channels and measured pulse limits. Editing these fields does not move hardware. A proper 5 V servo supply is required; USB power alone is not established as sufficient.</p><div id="servos"></div></article>
         </div>
       </div>
       </details>
     </section>
 
     <section id="sim3d" class="tab" hidden>
-      <div class="page-title"><div><h1>Fly it first.</h1><p>A full 3D flight of your rocket as currently set up in Rocket setup, unsaved changes included, with the TVC gimbal alongside. The <strong>real flight software</strong> runs in the loop: pad arming, attitude estimate, launch detection, TVC and parachute.</p></div>
+      <div class="page-title"><div><h1>3D flight sim</h1><p>A full 3D flight of your rocket as currently set up in Rocket setup, unsaved changes included, with the TVC gimbal alongside. The <strong>real flight software</strong> runs in the loop: pad arming, attitude estimate, launch detection, TVC and parachute.</p></div>
         <div class="title-actions"><button id="sim-batch">40 random flights</button><button id="sim-run">Run flight</button><button id="sim-live" class="primary">Fly live ↗</button></div></div>
       <div class="sim-grid">
         <div class="controls">
@@ -184,7 +177,7 @@
               <div id="stick-readout" class="stick-readout mono">A +0.00 · B +0.00</div>
               <label class="field stick-field"><span>Sensitivity</span><input id="stick-gain" type="range" min="0.05" max="1" step="0.05" value="0.2"></label>
               <label class="check"><input id="stick-spring" type="checkbox" checked> spring back to centre</label>
-              <p class="help">Manual: the flight software still flies the pad, launch and parachute, but <strong>you</strong> steer the motor. Drag, or hold W A S D / arrows. Hand back to Auto before the tilt passes the give-up limit, or the firmware will centre the motor.</p>
+              <p class="help">Manual: the flight software still flies the pad, launch and parachute, but <strong>you</strong> steer the motor. Drag, or hold W A S D / arrows. Past the give-up tilt the run counts as lost, though the firmware keeps steering.</p>
             </aside>
             </div>
             <div id="live-bar" class="live-bar" hidden><span class="live-dot">● LIVE</span>
@@ -209,7 +202,7 @@
     </section>
 
     <section id="flash" class="tab" hidden>
-      <div class="page-title"><div><h1>Code to board.</h1><p>Build the images from your saved setup, then flash over USB-C. Every byte is read back to verify.</p></div>
+      <div class="page-title"><div><h1>Board</h1><p>Build the images from your saved setup, then flash over USB-C. Every byte is read back to verify.</p></div>
         <button data-goto="live" class="quiet">Live telemetry →</button></div>
       <div class="flash-grid">
         <article class="card"><span class="eyebrow">STEP 1</span><h2>Build firmware</h2>
@@ -232,8 +225,9 @@
 
     <section id="live" class="tab live-tab" hidden>
       <div class="live-top">
-        <div class="live-title"><h1>Live.</h1>
-          <div class="segmented" role="group" aria-label="Live view" id="live-view"><button data-view="dash" class="selected">Dashboard</button><button data-view="pad">Pad tools</button></div></div>
+        <div class="live-title"><h1>Live</h1>
+          <div class="segmented" role="group" aria-label="Live view" id="live-view"><button data-view="dash" class="selected">Dashboard</button><button data-view="pad">Pad tools</button></div>
+          <button id="live-fs" class="small" title="Full-screen flight dashboard (Esc to leave)"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg> <span id="live-fs-label">Full screen</span></button></div>
         <div class="link-bar">
           <span id="link-pill" class="link-pill off"><i></i><b id="link-title">Not connected</b></span>
           <div class="segmented" role="group" aria-label="Link type" id="link-kind"><button data-kind="udp" class="selected">Wi-Fi UDP</button><button data-kind="tcp">Wi-Fi TCP</button><button data-kind="ble">Bluetooth</button><button data-kind="serial">USB</button></div>
@@ -247,6 +241,11 @@
           <button id="link-help" class="small quiet">How to connect</button>
         </div>
       </div>
+      <div class="mode-bar" id="mode-bar">
+        <span class="eyebrow">BOARD MODE</span>
+        <div class="segmented" role="group" aria-label="Board mode" id="mode-kind"><button data-mode="flight" title="Arms itself on the pad and flies. Every power-up starts here.">Flight</button><button data-mode="bench" title="Never arms. The gimbal follows the board's tilt, to check servo directions by hand.">Bench · follow tilt</button><button data-mode="center" title="Never arms. Both TVC servos hold their centre, for fitting horns and linkages.">Servo centre</button><button data-mode="servotest" title="Never arms. Loops X sweeps, Y sweeps, circles and diagonals until you pick another mode.">Servo test</button></div>
+        <span id="mode-hint" class="help-inline"></span>
+      </div>
       <div id="link-chips" class="link-chips"></div>
       <p id="live-state" class="help live-state">Not connected.</p>
 
@@ -256,15 +255,21 @@
           <div class="clock-chute"><span class="eyebrow">PARACHUTE</span><strong id="chute-eta">—</strong><span id="chute-how" class="clock-sub">—</span></div>
           <div class="clock-apogee"><span class="eyebrow">APOGEE</span><strong id="apogee-eta">—</strong><span id="apogee-sub" class="clock-sub">—</span></div>
           <div class="clock-actions"><label class="inline-mini">T− <input id="count-from" type="number" min="3" max="600" value="10" aria-label="Countdown seconds"> s</label>
-            <button id="count-start" class="small">Start countdown</button><button id="count-stop" class="small quiet" hidden>Reset</button>
+            <button id="count-start" class="small">Start countdown</button><button id="count-stop" class="small quiet" hidden>Reset</button><button id="clock-end" class="small" hidden title="Reset the mission clock after a flight (on this Mac only)">End flight · reset clock</button>
             <span class="clock-note">Countdown is on this Mac only: it sends nothing to the rocket.</span></div>
+          <div class="clock-arm" id="arm-box"><span class="eyebrow">ARMING</span><strong id="arm-state">—</strong><span id="arm-sub" class="clock-sub">connect to the board</span>
+            <div class="arm-row"><div class="arm-slide-wrap" id="arm-slide-wrap"><input id="arm-slide" class="arm-slide" type="range" min="0" max="100" value="0" aria-label="Slide to arm" disabled><span class="arm-slide-label" id="arm-slide-label">Slide to arm ›</span></div>
+              <button id="arm-disarm" class="danger" hidden>DISARM</button></div>
+            <label class="inline-mini arm-ovr"><input type="checkbox" id="arm-override"> Override: arm even if not upright / still</label></div>
           <div class="clock-age"><button id="batt-cal" class="small quiet">Battery divider…</button><span id="tlm-age" class="chip">no data</span></div>
         </article>
         <div id="tlm-readouts" class="readouts dash-readouts"></div>
-        <article class="card dash-3d"><div class="dash-head"><span class="eyebrow">ATTITUDE · 3D</span><span class="chip" id="att-chip">—</span></div>
+        <article class="card dash-3d"><div class="dash-head"><span class="eyebrow">ATTITUDE · 3D</span><span class="dash-head-actions"><span class="zoom-ctl" role="group" aria-label="Zoom"><button id="att-zoom-out" class="small" title="Zoom out">−</button><button id="att-zoom-label" class="small" title="Reset view (or double-click the view)">1.0×</button><button id="att-zoom-in" class="small" title="Zoom in (or scroll / pinch on the view)">+</button></span><span class="chip" id="att-chip">—</span></span></div>
           <div class="att-wrap"><canvas id="att-canvas" aria-label="Live 3D attitude"></canvas></div></article>
         <article class="card dash-events"><div class="dash-head"><span class="eyebrow">EVENTS</span><span class="chip" id="evt-count">0</span></div>
           <ul id="tlm-events" class="events live-events"><li><span class="help-inline">No events yet.</span></li></ul></article>
+        <article class="card dash-issues"><div class="dash-head"><span class="eyebrow">Issues</span><span class="dash-head-actions"><span class="chip" id="iss-count">none</span><button id="iss-clear" class="small quiet" title="Clear the resolved and past entries">Clear</button></span></div>
+          <ul id="iss-list" class="events issues"><li><span class="help-inline">No problems seen.</span></li></ul></article>
         <article class="card dash-plots"><div class="dash-head"><span class="eyebrow">LAST 30 SECONDS</span><span class="chip" id="plot-chip">—</span></div>
           <div class="plot-grid">
             <div><div class="plot-title">Altitude · m</div><canvas id="plot-alt" class="live-plot" aria-label="Altitude plot"></canvas></div>
@@ -313,8 +318,13 @@
       <article class="card pyro-test"><div class="card-heading"><div><span class="eyebrow">GROUND TEST · TEST LOAD ONLY</span><h2>Pyro channel test</h2></div><span class="chip" id="pt-chip">—</span></div>
         <p class="help">Checks a pyro channel with a <strong>test load</strong> (an LED with a 1 kΩ resistor, or a small bulb) on the terminal, before any igniter goes near it. Only while the rocket is IDLE and not armed. Two steps: the board gives a one-off code, then fires one short pulse. While the pyro outputs are locked in the firmware the test runs but the pin stays off, and Studio tells you so.</p>
         <div class="actions"><label class="inline">Channel <select id="pt-channel" aria-label="Pyro channel"><option value="1">P1</option><option value="3">P3</option></select></label>
-          <label class="inline">Pulse <select id="pt-ms" aria-label="Pulse length"><option value="100">100 ms</option><option value="250" selected>250 ms</option><option value="500">500 ms</option></select></label>
+          <label class="inline">Pulse <select id="pt-ms" aria-label="Pulse length"><option value="100">100 ms</option><option value="250" selected>250 ms</option><option value="500">500 ms</option><option value="1000">1000 ms</option></select></label>
           <button id="pt-start" class="primary">Test channel…</button></div>
+        <div class="eject-test">
+          <h3 class="gimbal-sub">Parachute ejection test (real charge)</h3>
+          <p class="help">Fires the parachute charge on the ground, exactly as the flight would, to check the ejection system before you fly. It needs firmware with the pyro outputs unlocked (Rocket setup → Recovery). Only while the board is idle and not armed: pick a test mode in Board mode first, so it can't arm while you set up. No motor in the rocket.</p>
+          <div class="actions"><button id="pt-eject" class="danger">Ejection test…</button><span id="pt-eject-note" class="help-inline"></span></div>
+        </div>
         <div id="pt-result"></div></article>
       <div class="live-grid">
         <article class="card"><div class="card-heading"><div><span class="eyebrow">STATUS · 1 Hz</span><h2 id="live-headline">—</h2></div><span id="live-age" class="chip">no data</span></div><div id="live-tiles" class="telemetry-grid"></div></article>
@@ -330,13 +340,13 @@
     </section>
 
     <section id="checklist" class="tab" hidden>
-      <div class="page-title"><div><h1>Go / no-go.</h1><p>Work down the list. Your ticks are saved on this Mac.</p></div><div class="title-actions"><button id="check-reset-flight" class="quiet">New flight (clear prep &amp; pad)</button><button id="check-reset-all" class="quiet">Clear everything</button></div></div>
+      <div class="page-title"><div><h1>Launch checklist</h1><p>Work down the list. Your ticks are saved on this Mac.</p></div><div class="title-actions"><button id="check-reset-flight" class="quiet">New flight (clear prep &amp; pad)</button><button id="check-reset-all" class="quiet">Clear everything</button></div></div>
       <div id="go-banner" class="go-banner"></div>
       <div id="checklists" class="check-grid"></div>
     </section>
 
     <section id="logs" class="tab" hidden>
-      <div class="page-title"><div><h1>What happened.</h1><p>Read a session straight from the microSD card, open a saved <code>session_N.bin</code>, or a live-telemetry recording (<code>.etlog</code>).</p></div></div>
+      <div class="page-title"><div><h1>Flight logs</h1><p>Read a session straight from the microSD card, open a saved <code>session_N.bin</code>, or a live-telemetry recording (<code>.etlog</code>).</p></div></div>
       <article class="card"><div class="connection-controls"><select id="disk" aria-label="Card reader"></select><button id="disk-refresh">Refresh</button><label class="inline">Session <input id="session-number" type="number" min="0" placeholder="latest"></label><button id="sd-read" class="primary">Read from SD card</button><button id="sd-save-all" title="Copy every session on the card to this Mac, with one password">Save everything from card</button><button id="log-import">Open file…</button><input id="log-file" type="file" accept=".bin,.etlog" hidden></div>
         <p class="help" id="logs-help">macOS may ask for your password: raw card access needs it (if macOS blocks the app, a Terminal window opens and asks instead). The card is only read, never written. Each session read is saved to <code>~/Documents/EasyTVC Flights</code>.</p></article>
       <article class="card saved-card"><div class="card-heading"><div><span class="eyebrow">SAVED ON THIS MAC</span><h2>Your sessions</h2></div><button id="saved-refresh" class="quiet small">Refresh</button></div>
@@ -352,7 +362,7 @@
     </section>
 
     <section id="guide" class="tab" hidden>
-      <div class="page-title"><div><h1>From setup to landing.</h1><p>The short version of <code>docs/flight-guide.md</code>.</p></div></div>
+      <div class="page-title"><div><h1>Guide</h1><p>The short version of <code>docs/flight-guide.md</code>.</p></div></div>
       <article class="card guide">
         <h2>The workflow</h2>
         <p>The sidebar follows this order: <strong>Design</strong> the rocket, <strong>Test</strong> it in the simulator and on the board, then <strong>Fly</strong> and read the logs.</p>
@@ -371,7 +381,6 @@
     </section>
 
     <div id="modal" class="modal" hidden><div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="modal-title"><h2 id="modal-title"></h2><div id="modal-body"></div><div class="actions"><button id="modal-cancel">Cancel</button><button id="modal-ok" class="primary">Continue</button></div></div></div>
-    <footer>EasyTVC Studio <span>LOCAL · FIRMWARE NOT YET FLIGHT-PROVEN</span></footer>
-  </main>
+      </main>
 </body>
 </html>

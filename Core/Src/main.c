@@ -14,6 +14,7 @@
 #include "pad_arm.h"
 #include "link.h"
 #include "servo_test.h"
+#include "run_mode.h"
 #include "recovery_charge.h"
 #include "tunables.h"
 #include "pyro_test.h"
@@ -25,12 +26,15 @@
 #include <string.h>
 
 /*
- * Two images are built from this file (see docs/flight-guide.md):
+ * One firmware with run modes (run_mode.h), chosen from the ground link while idle on the pad:
+ * FLIGHT (arms itself once the rocket has stood vertical and still, TVC during boost), BENCH (the
+ * gimbal follows the board's tilt), CENTER (servos hold centre), SERVOTEST (demo pattern). The
+ * test modes never arm, and the link can never switch back into FLIGHT: only a power cycle does.
  *
- *   easytvc_bench  (EASYTVC_BENCH_MODE=1)  never arms. The gimbal follows the board's tilt all the
- *                  time so servo channels, directions and endpoints can be checked by hand.
- *   easytvc_flight (EASYTVC_BENCH_MODE=0)  arms itself once the rocket has stood vertical and
- *                  still on the pad, then waits for launch. TVC runs only during boost.
+ * Two images are built from this file (see docs/flight-guide.md); they differ in the mode they
+ * start in:
+ *   easytvc_flight (EASYTVC_BENCH_MODE=0)  starts in FLIGHT. This is the one to fly.
+ *   easytvc_bench  (EASYTVC_BENCH_MODE=1)  starts in BENCH and can never reach FLIGHT.
  *
  * Pyro outputs stay compiled out (EASYTVC_PYRO_OUTPUTS_COMPILED_IN == 0, vendor-untested).
  * Recovery is by a parachute-release servo (EASYTVC_CHUTE_CHANNEL) or motor ejection.
@@ -96,9 +100,9 @@ static EasyTVCBmi088 bmi088;
 static EasyTVCBme280 bme280;
 static DataLogger logger;
 static EasyTVCApp app;
-#if EASYTVC_BENCH_MODE
 static EasyTVCController bench_controller;
-#endif
+static EasyTVCRunMode run_mode = EASYTVC_BENCH_MODE ? EASYTVC_RUN_BENCH : EASYTVC_RUN_FLIGHT;
+static uint32_t run_mode_since_ms;    /* when the mode last changed: the servo pattern starts here */
 
 static float gyro_bias[3];
 static float baro_reference_pa;
@@ -117,6 +121,13 @@ static EasyTVCPyroTest pyro_test;     /* pyro channel ground test, IDLE + not ar
 static uint32_t beep_test_until_ms;   /* LED + buzzer check from the ground */
 static EasyTVCPadArm pad;
 static uint32_t tick;
+/* Arming from the ground (Studio's Arm button). The flight image only arms after ARM: then it
+ * still has to stand upright and still for ARM_HOLD_MS (or ARMOVR skips that). DISARM works on
+ * the pad (IDLE/ARMED) only; once launched the link cannot change anything. Power-up: not armed. */
+#ifndef EASYTVC_ARM_NEEDS_GROUND
+#define EASYTVC_ARM_NEEDS_GROUND 1
+#endif
+static bool arm_request = !EASYTVC_ARM_NEEDS_GROUND;
 
 /* Settings that can change over the link (tunables.h): `tun` is what runs, compiled from
  * vehicle_config.h unless a set sent over the link is stored on the SD card for this install. */
@@ -132,7 +143,7 @@ static bool apply_tunables_now(const EasyTVCTunables *t);
 /* What the request handler may report; refreshed every tick by the loop. */
 static struct {
     EasyTVCFlightState state;
-    bool armed, recovery, imu_ok, baro_ok;
+    bool armed, recovery, imu_ok, baro_ok, gyro_cal_ok, flight_ready;
 } link_view;
 
 /* one SD sector cached for LOGREAD: four 128-byte replies per card read */
@@ -162,13 +173,23 @@ static bool parse_two_uints(const char *s, uint32_t *a, uint32_t *b)
     return true;
 }
 
-/* Requests. The link module has already refused everything but HELLO/PING when the rocket is
- * not IDLE. The only commands that change anything are the TVC gimbal test (SERVO, SWEEP, CENTER,
- * TRIM): servos A/B only, IDLE only, ended and un-trimmed the moment the state leaves IDLE. */
+/* Requests. The link module has already refused everything but HELLO/PING (and DISARM on the pad)
+ * when the rocket is not IDLE. ARM/ARMOVR ask the pad to arm (IDLE, flight mode, sensors ready);
+ * DISARM cancels it, IDLE or ARMED only, never after launch. */
 static bool link_handle(void *context, const char *command, const char *payload, char *out, size_t capacity)
 {
     (void)context;
     EasyTVCTextLine line = {out, 0, capacity};
+    /* while an arm is requested (or armed) nothing may move a servo, fire a channel or change
+     * settings or mode: DISARM first */
+    static const char *const busy_when_arming[] = {"SERVO", "SWEEP", "CENTER", "TRIM", "PYROARM", "PYROFIRE",
+                                                   "SETCFG", "CFGRESET"};
+    if (arm_request || pad.armed) {
+        bool busy = !strcmp(command, "MODE") && strcmp(payload, "-") != 0;
+        for (unsigned i = 0; i < sizeof(busy_when_arming) / sizeof(busy_when_arming[0]); ++i)
+            busy = busy || !strcmp(command, busy_when_arming[i]);
+        if (busy) { EasyTVC_LineStr(&line, "ARM_PENDING"); return false; }
+    }
     if (!strcmp(command, "HELLO")) {
         EasyTVC_LineStr(&line, "EASYTVC,2,");
         EasyTVC_LineStr(&line, EASYTVC_BENCH_MODE ? (EASYTVC_PYRO_OUTPUTS_COMPILED_IN ? "pyrobench," : "bench,") : "flight,");
@@ -257,6 +278,50 @@ static bool link_handle(void *context, const char *command, const char *payload,
         EasyTVC_LineField(&line, arm ? pyro_test.code : (int32_t)c);
         EasyTVC_LineField(&line, !EASYTVC_PYRO_OUTPUTS_COMPILED_IN);      /* 1: locked, the pin stays off */
         EasyTVC_LineField(&line, EasyTVC_GPIO_ContinuityBits());
+        return true;
+    }
+    if (!strcmp(command, "MODE")) {
+        /* run mode (run_mode.h): "-" asks, "<n>" switches. Out of FLIGHT only, never back in. */
+        if (strcmp(payload, "-") != 0) {
+            const char *error = "COMMAND";
+            const EasyTVCRunMode before = run_mode;
+            if (!EasyTVC_RunModeRequest(&run_mode, payload, link_view.state, pad.armed, link_view.recovery, &error)) {
+                EasyTVC_LineStr(&line, error);
+                return false;
+            }
+            if (run_mode != before) {
+                run_mode_since_ms = STM32_Millis();
+                EasyTVC_ControllerReset(&bench_controller);
+                EasyTVC_ServoTestInit(&servo_test);          /* a gimbal test or trim does not carry over */
+            }
+        }
+        EasyTVC_LineInt(&line, (int32_t)run_mode);
+        EasyTVC_LineField(&line, EASYTVC_BENCH_MODE ? EASYTVC_RUN_BENCH : EASYTVC_RUN_FLIGHT);   /* the mode a power cycle gives */
+        return true;
+    }
+    if (!strcmp(command, "ARM") || !strcmp(command, "ARMOVR")) {
+        /* arm request: the pad still qualifies it (upright + still), or ARMOVR arms at once */
+        const bool override = command[3] == 'O';
+        if (link_view.state != EASYTVC_FLIGHT_IDLE) { EasyTVC_LineStr(&line, "NOT_IDLE"); return false; }
+        if (run_mode != EASYTVC_RUN_FLIGHT) { EasyTVC_LineStr(&line, "NOT_FLIGHT_MODE"); return false; }
+        if (!link_view.flight_ready) { EasyTVC_LineStr(&line, "NOT_READY"); return false; }
+        if (override && !link_view.gyro_cal_ok) { EasyTVC_LineStr(&line, "GYRO_CAL"); return false; }
+        arm_request = true;
+        pad.forced = override;
+        EasyTVC_LineInt(&line, 1);
+        EasyTVC_LineField(&line, override);
+        return true;
+    }
+    if (!strcmp(command, "DISARM")) {
+        /* on the pad only: after launch the arm is latched and this is refused */
+        if (link_view.state != EASYTVC_FLIGHT_IDLE && link_view.state != EASYTVC_FLIGHT_ARMED) {
+            EasyTVC_LineStr(&line, "LAUNCHED");
+            return false;
+        }
+        arm_request = false;
+        pad.forced = false;
+        EasyTVC_LineInt(&line, 0);
+        EasyTVC_LineField(&line, 0);
         return true;
     }
     if (!strcmp(command, "BEEP")) {
@@ -644,14 +709,18 @@ static EasyTVCSettings settings_from(const EasyTVCTunables *t)
             .derivative_cutoff_hz = t->derivative_cutoff_hz,
         };
     }
-    s.servo[0] = (EasyTVCServoSettings){
-        .minimum_us = EASYTVC_SERVO_A_MIN_US, .center_us = t->center_us[0],
+    /* vehicle_config.h gives the travel around the nominal centre; the saved trim moves the centre
+     * and the endpoints go with it, so the mount swings the same amount each way */
+    const EasyTVCServoSettings a = {
+        .minimum_us = EASYTVC_SERVO_A_MIN_US, .center_us = EASYTVC_SERVO_A_CENTER_US,
         .maximum_us = EASYTVC_SERVO_A_MAX_US, .channel = EASYTVC_SERVO_A_CHANNEL,
         .direction = EASYTVC_SERVO_A_DIRECTION};
-    s.servo[1] = (EasyTVCServoSettings){
-        .minimum_us = EASYTVC_SERVO_B_MIN_US, .center_us = t->center_us[1],
+    const EasyTVCServoSettings b = {
+        .minimum_us = EASYTVC_SERVO_B_MIN_US, .center_us = EASYTVC_SERVO_B_CENTER_US,
         .maximum_us = EASYTVC_SERVO_B_MAX_US, .channel = EASYTVC_SERVO_B_CHANNEL,
         .direction = EASYTVC_SERVO_B_DIRECTION};
+    s.servo[0] = EasyTVC_ServoRecenter(&a, t->center_us[0]);
+    s.servo[1] = EasyTVC_ServoRecenter(&b, t->center_us[1]);
     s.maximum_tilt_deg = t->max_tilt_deg;
     return s;
 }
@@ -815,12 +884,7 @@ int main(void)
     EasyTVC_AppInit(&app, STM32_Millis());
     app.skip_text_telemetry = true;      /* the ground link sends TLM frames instead */
     const bool config_ok = apply_vehicle_config(STM32_Millis());
-#if EASYTVC_BENCH_MODE
     EasyTVC_ControllerReset(&bench_controller);
-    /* On the bench a failed still-calibration (board in hand at power-up) just leaves a small
-     * uncorrected bias; do not let it hide the gimbal test. The flight image re-calibrates on the pad. */
-    gyro_cal_ok = imu_ok;
-#endif
 
     tick = 0;
     uint32_t last_imu_good_ms = STM32_Millis();
@@ -847,6 +911,7 @@ int main(void)
     EasyTVCFlightState reported_state = EASYTVC_FLIGHT_IDLE;
     bool reported_imu_ok = imu_ok, reported_chute = chute_open, reported_charge = false;
     uint8_t reported_test = 0;
+    EasyTVCRunMode reported_mode = run_mode;
     uint32_t loop_max_us = 0, late_ticks = 0, imu_errors = 0;
     if (recovery_boot) send_event(STM32_Millis(), "RECOVERY_BOOT");
     if (!logger.initialized) send_event(STM32_Millis(), "SD_MISSING");
@@ -864,6 +929,11 @@ int main(void)
         ++tick;
         if (elapsed_us > LOOP_PERIOD_US + LOOP_PERIOD_US / 2U) {
             ++late_ticks;
+        }
+        /* In a test mode a failed still-calibration (board in hand at power-up) just leaves a small
+         * uncorrected bias; do not let it hide the gimbal test. FLIGHT re-calibrates on the pad. */
+        if (run_mode != EASYTVC_RUN_FLIGHT && imu_ok) {
+            gyro_cal_ok = true;
         }
         /* Blocking sensor recovery (tens of ms) is only allowed before arming. */
         const bool on_ground_idle = app.flight.state == EASYTVC_FLIGHT_IDLE;
@@ -930,10 +1000,10 @@ int main(void)
         imu_to_body(bmi088.accel_m_s2, accel_body);
 
         /* ---- pad arming: vertical + still for ARM_HOLD_MS, then hands off ---- */
-        const bool flight_ready = !EASYTVC_BENCH_MODE && !recovery_boot && imu_ok && config_ok &&
+        const bool flight_ready = run_mode == EASYTVC_RUN_FLIGHT && !recovery_boot && imu_ok && config_ok &&
                                   (!EASYTVC_REQUIRE_SD || logger.initialized);
         float new_bias[3];
-        if (EasyTVC_PadArmStep(&pad, &pad_config, app.flight.state, flight_ready, imu_fresh,
+        if (EasyTVC_PadArmStep(&pad, &pad_config, app.flight.state, flight_ready && arm_request, imu_fresh,
                                accel_body, gyro_body, bmi088.gyro_rad_s, now_ms, new_bias)) {
             /* Re-take the gyro bias on the pad, right before flight: the power-up calibration may
              * have been done in someone's hand. */
@@ -952,9 +1022,14 @@ int main(void)
         }
 
         /* ---- estimation / flight state / control ---- */
+        /* On the pad, unarmed, the estimate runs even if the power-up gyro calibration failed (board
+         * moved while switching on), so the ground station's attitude and altitude are live. It
+         * cannot arm on that: arming re-takes the gyro bias first (PadArmStep above sets
+         * gyro_cal_ok in the same tick it arms). */
+        const bool idle_preview = app.flight.state == EASYTVC_FLIGHT_IDLE && !pad.armed;
         EasyTVCAppInput input = {
             .baro_altitude_m = altitude_m,
-            .sensors_healthy = imu_ok && gyro_cal_ok && !bmi088.accel_saturated &&
+            .sensors_healthy = imu_ok && (gyro_cal_ok || idle_preview) && !bmi088.accel_saturated &&
                                !bmi088.gyro_saturated && (EASYTVC_REQUIRE_BARO ? baro_fresh : true),
             .physical_arm_qualified = pad.armed,
             .software_arm_request = pad.armed,
@@ -982,8 +1057,7 @@ int main(void)
         bool tvc_active = output.control.enabled;
         bool ctrl_fault = output.control.fault;
         float command[2] = {output.control.command[0], output.control.command[1]};
-#if EASYTVC_BENCH_MODE
-        {
+        if (run_mode == EASYTVC_RUN_BENCH && !recovery_boot) {
             const bool healthy = input.sensors_healthy && input.sensor_age_ms <= 20U &&
                                  input.dt_s > 0.0f && input.dt_s <= 0.02f;
             const EasyTVCControlOutput bench = EasyTVC_ControllerStep(&bench_controller,
@@ -1001,8 +1075,17 @@ int main(void)
                 pulse_a = tun.center_us[0];
                 pulse_b = tun.center_us[1];
             }
+        } else if (run_mode == EASYTVC_RUN_CENTER && !recovery_boot) {
+            pulse_a = tun.center_us[0];
+            pulse_b = tun.center_us[1];
+            command[0] = command[1] = 0.0f;
+            tvc_active = false;
+        } else if (run_mode == EASYTVC_RUN_SERVOTEST && !recovery_boot) {
+            EasyTVC_ServoPatternAt(now_ms - run_mode_since_ms, &command[0], &command[1]);
+            pulse_a = EasyTVC_ServoPulse(&app.settings.servo[0], command[0]);
+            pulse_b = EasyTVC_ServoPulse(&app.settings.servo[1], command[1]);
+            tvc_active = true;
         }
-#endif
 
         /* ---- recovery ---- */
         if (EASYTVC_CHUTE_CHANNEL != 0 && !chute_open &&
@@ -1075,6 +1158,8 @@ int main(void)
         link_view.recovery = recovery_boot;
         link_view.imu_ok = imu_ok;
         link_view.baro_ok = baro_fresh;
+        link_view.gyro_cal_ok = gyro_cal_ok;
+        link_view.flight_ready = flight_ready;
         /* a request is taken only when its reply is sure to fit in the transmit ring: back-pressure
          * instead of dropped replies when the ground pipelines requests */
         for (unsigned i = 0; EasyTVC_USART2_QueueFree() > EASYTVC_LINK_MAX_FRAME && i < LINK_RX_BYTES_PER_TICK; ++i) {
@@ -1082,7 +1167,10 @@ int main(void)
             if (EasyTVC_USART2_Receive(&byte, 1U) != 1) break;
             if (EasyTVC_LinkFeed(&ground_link, byte, state)) break;   /* one request per tick */
         }
-        if (state != reported_state) {
+        if (run_mode != reported_mode) {
+            send_event(now_ms, EasyTVC_RunModeEvent(run_mode));
+            reported_mode = run_mode;
+        } else if (state != reported_state) {
             send_event(now_ms, state_event(state));
             reported_state = state;
         } else if (imu_ok != reported_imu_ok) {
@@ -1126,7 +1214,8 @@ int main(void)
                                     (chute_open ? EASYTVC_TLM_CHUTE : 0U) | (pad.armed ? EASYTVC_TLM_ARMED : 0U) |
                                     (recovery_boot ? EASYTVC_TLM_RECOVERY : 0U) |
                                     (servo_test.mode != EASYTVC_SERVO_TEST_OFF ||
-                                     servo_test.trim_us[0] != 0 || servo_test.trim_us[1] != 0 ? EASYTVC_TLM_SERVO_TEST : 0U)),
+                                     servo_test.trim_us[0] != 0 || servo_test.trim_us[1] != 0 ? EASYTVC_TLM_SERVO_TEST : 0U) |
+                                    (arm_request ? EASYTVC_TLM_ARM_REQ : 0U) | (pad.forced ? EASYTVC_TLM_ARM_OVR : 0U)),
             };
             memcpy(t.gyro_rad_s, gyro_body, sizeof(t.gyro_rad_s));
             memcpy(t.accel_m_s2, accel_body, sizeof(t.accel_m_s2));
@@ -1135,8 +1224,7 @@ int main(void)
                 (void)EasyTVC_LinkSend(&ground_link, "TLM", payload);
             }
         }
-        if (tick % TELEMETRY_DIVIDER == TELEMETRY_PHASE) {
-#if EASYTVC_BENCH_MODE
+        if (tick % TELEMETRY_DIVIDER == TELEMETRY_PHASE && run_mode == EASYTVC_RUN_BENCH) {
             /* BEN: ms,tiltX_cdeg,tiltY_cdeg,pulseA,pulseB,raw_ax_mg,raw_ay_mg,raw_az_mg,body_az_mg */
             char text[120];
             EasyTVCTextLine line = {text, 0, sizeof(text)};
@@ -1150,18 +1238,17 @@ int main(void)
             }
             EasyTVC_LineField(&line, (int32_t)(accel_body[2] / GRAVITY * 1000.0f));
             (void)EasyTVC_LinkSend(&ground_link, "BEN", text);
-#endif
         }
 
         const bool error = !imu_ok || !config_ok || recovery_boot || state == EASYTVC_FLIGHT_FAULT ||
-                           (EASYTVC_REQUIRE_SD && !EASYTVC_BENCH_MODE && !logger.initialized);
+                           (EASYTVC_REQUIRE_SD && run_mode == EASYTVC_RUN_FLIGHT && !logger.initialized);
         if (tick % STATUS_DIVIDER == STATUS_PHASE) {
             const uint32_t used_kb = (logger.current_sector >= logger.end_sector - DATA_LOGGER_SESSION_SECTORS)
                 ? (logger.current_sector - (logger.end_sector - DATA_LOGGER_SESSION_SECTORS)) / 2U : 0U;
             const uint16_t vdda_mv = EasyTVC_ADC_VddaMv(EasyTVC_ADC_Read(EASYTVC_ADC_CH_VREF));
             const uint16_t batt_raw = EasyTVC_ADC_Read(EASYTVC_ADC_BATT_CHANNEL);
             const EasyTVCLinkSys sys = {
-                .ms = now_ms, .image = EASYTVC_BENCH_MODE ? (EASYTVC_PYRO_OUTPUTS_COMPILED_IN ? 3U : 1U) : 0U, .state = (uint8_t)state,
+                .ms = now_ms, .image = EasyTVC_RunModeImage(run_mode, EASYTVC_PYRO_OUTPUTS_COMPILED_IN), .state = (uint8_t)state,
                 .armed = pad.armed, .chute_open = chute_open,
                 .batt_pin_mv = batt_raw > 4095U ? 0U : (uint16_t)((uint32_t)batt_raw * vdda_mv / 4095U),
                 .vdda_mv = vdda_mv,
@@ -1196,8 +1283,8 @@ int main(void)
         EasyTVC_GPIO_LedSet(0, (now_ms % 1000U) < 500U);
         EasyTVC_GPIO_LedSet(2, error);
         bool green;
-        if (EASYTVC_BENCH_MODE) {
-            green = tvc_active;
+        if (run_mode != EASYTVC_RUN_FLIGHT) {
+            green = run_mode == EASYTVC_RUN_CENTER || tvc_active;   /* test modes: never arming */
         } else if (state == EASYTVC_FLIGHT_ARMED) {
             green = true;
         } else if (state == EASYTVC_FLIGHT_IDLE && flight_ready) {
