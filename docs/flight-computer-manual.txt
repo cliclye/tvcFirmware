@@ -198,8 +198,8 @@ Nothing in this firmware has flown yet.
   5. Wait. GREEN blinks slowly, then FAST once the rocket is vertical (within 10 degrees) and
      still. After 3 seconds it goes SOLID and chirps: ARMED. It takes its final gyro zero from
      those 3 seconds. Keep it still until then.
-       - Bumped or tipped past 20 degrees for half a second: it disarms and arms again once
-         still. Green solid does not mean "locked": hands off.
+       - Tipped past 20 degrees for half a second: it disarms, and stays disarmed until you slide
+         to arm again. Green solid does not mean "locked": hands off. DISARM before touching it.
        - Red solid + long beeps instead: DO NOT LAUNCH (section 10).
   6. Connect the igniter to the motor, clear the area, launch. [Only after the pyro test has
      passed: connect the parachute charge last, pointing away from people.]
@@ -209,7 +209,10 @@ Nothing in this firmware has flown yet.
 7. WHAT HAPPENS IN FLIGHT (you will see the lights go out and hear nothing)
 ==========================================================================================
   Motor lights ........ green goes out (it is armed no more, it is "flying")
-  0.1-0.4 s later ..... LAUNCH DETECTED: acceleration stayed above 1.8 g for 40 ms
+  0.1-0.6 s later ..... LAUNCH DETECTED: acceleration stayed above 1.8 g for 40 ms, or the rocket
+                        has picked up 2 m/s (motor vibration can break up those 40 ms)
+                        A knock or a grab can look like this too. Nothing fires until it has
+                        climbed 10 m; after 2 s at rest it says FALSE LAUNCH and is ARMED again.
   +80 ms .............. TVC STARTS: the gimbal steers to keep the rocket vertical. It also
                         compensates for the rocket spinning around its own axis.
   ~3.4 s (F15) ........ BURNOUT: acceleration drops. TVC switches off, gimbal centres.
@@ -287,8 +290,9 @@ Nothing in this firmware has flown yet.
      A much lower voltage under load means it can't fire an igniter: do not rely on it.
   5. Note the continuity dots on the Pyro tile with the load connected and not connected.
   6. If the LED never lights, check the SW terminal first (section 1) [UNVERIFIED].
-  7. Only then do you ask for the flight firmware to be unlocked (one-line change), reinstall
-     the flight image, and do a ground ejection test with a small charge BEFORE flying.
+  7. Only then unlock the flight firmware (Studio -> Rocket setup -> Recovery -> "Unlock pyro
+     outputs..."), reinstall the flight image, check that Live says LIVE, and do a ground ejection
+     test with a small charge BEFORE flying.
   Connect the igniter LAST, at the pad, with the rocket pointed away from people.
 
 ==========================================================================================

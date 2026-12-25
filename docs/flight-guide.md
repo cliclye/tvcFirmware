@@ -6,10 +6,46 @@ checklist → Flight logs); the commands are here for reference. Everything spec
 to your rocket is in [`Core/Inc/vehicle_config.h`](../Core/Inc/vehicle_config.h). After changing
 it, rebuild with `./scripts/build-firmware.sh` and repeat the bench checks.
 
-> **v5.7 remains grounded with firmware 0.6.0.** The current image has no release servo
+> **v5.7 remains grounded with firmware 0.6.1.** The current image has no release servo
 > and its pyrotechnic outputs are locked. The board refuses both arming requests. Keep
 > the lock in place. An independent review of the physical recovery system and motor
 > suitability is still needed. The E12 examples below describe another vehicle.
+
+### Changes in 0.6.1
+
+All of these were found by flying the real board program on a simulated F15 rocket with the
+parachute output live (`tests/test_board_flight.c`). None of them has been on hardware yet.
+
+- **A false launch no longer sets off the parachute charge on the ground.** A knock on the stand,
+  or grabbing the armed rocket, can look like a launch for 40 ms. The charge then fired 5.8 s
+  later, or within a second or two if the rocket was tipped over. Now the flight clock stands
+  still, and apogee can't be declared, until the barometer has seen 10 m or the accelerometer
+  15 m of climb. Pulling the two halves apart sucks air out of the electronics bay and reads as
+  tens of metres up, so if the accelerometer felt no flight the barometer has to see it for 2 s.
+  Once the rocket has been at rest for 2 s the board sends `FALSE_LAUNCH` and goes
+  back to ARMED. It is still armed: DISARM works again, and tipping it over disarms it. If too much
+  IMU data was lost to tell, it counts as flying, so a sensor fault can't hold the parachute in.
+  A flight that never gets 10 m up does not deploy anything: treat that charge as live. This is a
+  second line of defence, not permission to handle an armed rocket: DISARM first, always.
+- **A glitch at ignition no longer cancels the arm.** One clipped or missed reading, a slow
+  barometer or a card error used to disarm on the spot, and the rocket then flew with no
+  steering and no parachute. Bad data must now last 100 ms (0.5 s for the barometer and the
+  card). Bad data still never counts toward a launch, and there is still no automatic re-arm.
+- **Launch is seen through motor vibration.** The 1.8 g check needs 40 ms of readings with not one
+  below it. A real motor shakes the sensor by an unknown amount. At 1 g of vibration (Studio's sim
+  assumes 0.3 g) that check missed nine launches out of ten, and a missed launch means no steering
+  and no parachute. Now 2 m/s of speed gained counts as a launch too, and vibration averages out of
+  a speed.
+- **A pressure pulse at burnout is not apogee.** The F15-0 vents forward. A puff in the
+  electronics bay read as a fall, and the parachute came out at burnout at about 20 m/s. The
+  accelerometer now has to agree that the climb is nearly over (under 6 m/s).
+- **The motor never swings further diagonally than along one axis.** Both servos at full travel
+  used to reach 1.4 times that, into the mount's round stop.
+- **LANDED is detected with this barometer's real noise,** so the servos stop after the landing.
+- The log's parachute flag is now also set when the charge's output switches on.
+- Studio shows the pyro lock only as reported by the board, never from the file on the Mac.
+
+A reboot in the air is still not covered: the charge never fires after one.
 
 ### Changes in 0.6.0
 
@@ -199,19 +235,21 @@ LED with a 1 kΩ resistor across the terminal (or a small bulb), never a real ig
 4. Repeat step 2 with it: the test LEDs still stay dark at power-up, reset and in DFU mode (hold
    BOOT and plug in USB: the pins are not driven by our firmware then, so this is the board's own
    pull-down being tested).
-5. In Studio, **Live → Slide to arm**, then stand the board vertical and still until it arms (solid green, chirps), then give it a sharp upward
-   jerk so it detects a launch. The LED must light for the on-time at the backup time (or apogee +
-   delay), exactly once, and the event log shows `CHARGE_FIRED`. Reboot: it must not light again.
-   Quicker check without a flight: **Live → Pad tools → Pyro channel test** (IDLE, disarmed) pulses
-   the channel once for 100–500 ms. The LED must light once with the unlocked image, and must stay
-   dark with the locked one.
+5. In Studio, **Live → Pad tools → Pyro channel test** (IDLE, disarmed) pulses the channel once for
+   100–500 ms. The LED must light once with the unlocked image, and must stay dark with the locked
+   one. Reboot: it must not light again.
+   Then the opposite check: **Live → Slide to arm**, stand the board vertical and still until it arms
+   (solid green, chirps), and give it a sharp upward jerk so it detects a launch. The LED must stay
+   **dark** (since 0.6.1 nothing fires until the rocket has climbed 10 m). After 2 s at rest the
+   event log shows `FALSE_LAUNCH`. DISARM when you are done.
 6. During the pulse, the meter across the terminal should read about the battery voltage. If it reads
    much less, the output can't drive an igniter: stay with the parachute servo.
 
 Then note the Pyro tile's continuity dots with the load connected and disconnected: that tells us
 what "continuity" reads as on this board. When every step passes on P1 and P3, unlock the flight
-image (`EASYTVC_PYRO_OUTPUTS_COMPILED_IN 1` in `easytvc_safety.h`) and install it. If any step fails,
-stay locked.
+image (**Rocket setup → Recovery → Unlock pyro outputs…**, which sets
+`EASYTVC_PYRO_OUTPUTS_COMPILED_IN 1` in `easytvc_safety.h`) and install it. Then connect in Live: the
+Pyro tile must say LIVE. If any step fails, stay locked.
 
 **Barometer and ejection charges:** the charge's gas and pressure pulse must not reach the
 barometer. Put the board in a sealed avionics bay with 1–3 small static-port holes to the outside
@@ -235,11 +273,13 @@ moves the TVC servos. The parachute servo stays where it is, so it can't drop a 
    final gyro calibration from those 3 s. TVC only starts when it detects the launch.
    - **DISARM** (red button in Live) cancels the arm while the rocket is on the pad (IDLE or
      ARMED). After liftoff the board ignores everything from the ground.
-   - If it gets bumped or tipped more than 20°, or a sensor reading goes bad, it disarms and stays
+   - If it gets tipped more than 20°, or a sensor problem lasts, it disarms and stays
      disarmed: slide to arm again once the rocket is back upright. It never re-arms by itself.
    - A knock on the pad isn't a launch: launch needs 1.8 g sustained for 40 ms with nearly all of
      it along the rocket (a sideways bump is ignored), and a repeated reading after a failed sensor
-     read never counts toward it.
+     read never counts toward it. A harder knock or a grab can still pass for one: nothing fires
+     while the rocket is on the ground, and after 2 s at rest it says `FALSE_LAUNCH` and is back to
+     ARMED. Still, never pick up an armed rocket: DISARM first.
    - **Override** (tick it before sliding, then confirm): arms at once even if the rocket is
      leaning or moving, and won't disarm if it tips. It does **not** re-take the gyro calibration,
      so use it only if the board was powered up standing still. Refused if the power-up
@@ -250,14 +290,21 @@ moves the TVC servos. The parachute servo stays where it is, so it can't drop a 
      Studio. The interlock also covers unavailable recovery, missing calibration, stale
      pressure data and failures of required storage.
 4. Clear the area and launch. Launch is detected after 40 ms above `EASYTVC_LAUNCH_ACCEL_G` (1.8 g now)
-   along the nose, and TVC starts 80 ms later. It keeps steering through burnout, coast, apogee and
+   along the nose, or once the rocket has gained 2 m/s, and TVC starts 80 ms later. It keeps steering through burnout, coast, apogee and
    descent, and only stops once landing is confirmed (slow, within 30 m of the pad's altitude, for 2 s).
    If the sensor data drops out for more than 100 ms the gimbal centres, and steering resumes the
    moment the data is back. Nothing in the air switches TVC off for good.
-5. Recovery fires at detected apogee, or at the latest the backup time after launch (5.8 s now): the
+5. Recovery fires at detected apogee, or at the latest the backup time after launch (5.8 s now), and only
+   once the rocket has climbed at least 10 m: the
    release servo if one is configured, and the ejection charge on P1/P3 only once the pyro outputs are
    unlocked (see "Pyro bench test"). **Set the backup to your simulated apogee time + about 0.5 s.**
 6. 20 s after launch the buzzer starts a locator double-beep.
+
+**If the motor doesn't light** (also in Studio's Launch checklist): key out of the launch controller, and
+nobody goes near the rocket for 60 seconds. Press DISARM in Live and wait until it says IDLE. Walk up from
+the side, out of line with the nose, open the charge's wire first and then unplug the battery. Only then
+touch anything else. Never pull the two halves apart while the charge is connected: that sucks air out of
+the electronics bay, which the barometer can take for a climb.
 
 ### After the flight
 

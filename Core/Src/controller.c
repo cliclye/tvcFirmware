@@ -113,8 +113,26 @@ EasyTVCControlOutput EasyTVC_ControllerStep(EasyTVCController *c,
         rotate_pair(&c->axis[0].filtered_derivative, &c->axis[1].filtered_derivative, -roll_step);
         rotate_pair(&c->axis[0].previous_output, &c->axis[1].previous_output, -roll_step);
     }
+    /* The mount has a round stop: both axes at full travel together would swing the motor 1.4x
+     * further than the single-axis sweeps prove clear, into the stop, with both servos stalled on the
+     * board's 5 V regulator. When the loop asks for more than full travel in total, give it full
+     * travel in the direction it asked for. */
+    EasyTVCPidConfig axis[2] = {s->axis[0], s->axis[1]};
+    if (out.enabled) {
+        float want[2];
+        for (unsigned i = 0; i < 2; ++i) {
+            EasyTVCPid probe = c->axis[i];
+            EasyTVCPidConfig open = axis[i];
+            open.output_limit = 10.0f;
+            open.output_rate_limit = 0.0f;
+            want[i] = EasyTVC_PidUpdate(&probe, &open, 0.0f, error_angles[i], pid_dt);
+        }
+        const float total = sqrtf(want[0] * want[0] + want[1] * want[1]);
+        for (unsigned i = 0; i < 2 && total > 1.0f; ++i)
+            axis[i].output_limit = fminf(axis[i].output_limit, fmaxf(0.01f, fabsf(want[i]) / total));
+    }
     for (unsigned i = 0; i < 2; ++i) {
-        if (out.enabled) out.command[i] = EasyTVC_PidUpdate(&c->axis[i], &s->axis[i], 0.0f, error_angles[i], pid_dt);
+        if (out.enabled) out.command[i] = EasyTVC_PidUpdate(&c->axis[i], &axis[i], 0.0f, error_angles[i], pid_dt);
         else EasyTVC_PidReset(&c->axis[i]);
     }
     if (out.enabled) {
@@ -123,6 +141,11 @@ EasyTVCControlOutput EasyTVC_ControllerStep(EasyTVCController *c,
         for (unsigned i = 0; i < 2; ++i) {
             const float limit = s->axis[i].output_limit;
             out.command[i] = fminf(limit, fmaxf(-limit, out.command[i]));
+        }
+        const float swing = sqrtf(out.command[0] * out.command[0] + out.command[1] * out.command[1]);
+        if (swing > 1.0f) {                    /* the slew limit works per axis: can still stray a little */
+            out.command[0] /= swing;
+            out.command[1] /= swing;
         }
     }
     c->last_command[0] = out.command[0];

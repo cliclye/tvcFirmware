@@ -232,7 +232,7 @@ def summarize(session, header_text, rows):
             previous = r['state']
     opened = next((r['t_s'] for r in rows if r['chute_open']), None)
     if opened is not None:
-        print(f"  {opened:8.2f} s  parachute servo opened")
+        print(f"  {opened:8.2f} s  parachute sent out (servo opened or charge fired)")
     flight = [r for r in rows if r['state'] in ('BOOST', 'COAST', 'APOGEE', 'DESCENT')]
     if flight:
         print(f"  max baro altitude {max(r['baro_alt_m'] for r in rows):.1f} m")

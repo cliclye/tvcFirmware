@@ -55,9 +55,12 @@ graphs, 3D replay of flight logs and sensor tests, CSV).
 - The flight image requires a ground request. Both `ARM` and `ARMOVR` are blocked when
   recovery or recorded calibration is unavailable. A trim preview also blocks arming.
 - Launch confirmation requires an uninterrupted interval of fresh, predominantly axial
-  readings. A sensor dropout breaks confirmation. Hard sensor failures disarm on the pad.
+  readings. A sensor dropout breaks confirmation. A sensor failure that lasts 100 ms disarms on
+  the pad. 2 m/s of speed gained, by the accelerometer, also counts as a launch.
+- After a launch is detected, no timer runs out and no apogee is declared while both sensors say
+  the rocket never left the ground (`flight_check.c`). At rest for 2 s: `FALSE_LAUNCH`, back to ARMED.
 - **Burnout** → COAST on low axial acceleration. **Apogee**: vertical speed ≤ 0 after the minimum
-  time, or the failsafe time.
+  time with the accelerometer agreeing that the climb is nearly over, or the failsafe time.
 - The v5.7 image has no release servo and its pyrotechnic outputs are disabled.
   LANDED alone never counts as an apogee event.
 - Useful live: state, time since launch, attitude, rates, acceleration, baro altitude and vertical
@@ -143,7 +146,7 @@ An available output does not verify a physical deployment.
 
 **EVT**: `ms,NAME` on each state change (LAUNCH_DETECTED, BURNOUT, APOGEE, DESCENT, LANDED, FAULT,
 ARMED, IDLE) and IMU_OK / IMU_LOST, PARACHUTE_RELEASED, CHARGE_FIRED (or CHARGE_DUE_LOCKED while the
-pyro outputs are locked), RECOVERY_BOOT, SD_MISSING. Sent twice
+pyro outputs are locked), RECOVERY_BOOT, SD_MISSING, AUTO_DISARM, FALSE_LAUNCH (0.6.1). Sent twice
 (Studio drops the copy) so one lost packet doesn't lose the event.
 
 **BEN** (bench image, 10 Hz), **SNS** / **SCK** (sensor test, 10 Hz / 1 Hz): the same values as the

@@ -492,7 +492,7 @@ def _summarize_rows(session, header, rows, source: str) -> dict:
             previous = r["state"]
     opened = next((r["t_s"] for r in rows if r["chute_open"]), None)
     if opened is not None:
-        events.append({"t": opened, "event": "PARACHUTE OPEN"})
+        events.append({"t": opened, "event": "PARACHUTE SENT OUT"})     # servo opened or charge fired
     fault = next((r["t_s"] for r in rows if r["ctrl_fault"]), None)
     if fault is not None:
         events.append({"t": fault, "event": "CONTROLLER FAULT"})
@@ -897,7 +897,7 @@ def sim_verdict(s: dict, config: dict, *, plan: dict) -> list:
         add("bad", "Did not leave the stand: too heavy for the motor.")
         return out
     if s["launch_t"] < 0:
-        add("bad", "Launch was not detected, so TVC never switched on. Lower the launch threshold or make the rocket lighter.")
+        add("bad", "Launch was not detected, so TVC never switched on: this motor barely lifts the rocket. Make it lighter or use a stronger motor.")
     if s["tvc_fault"]:
         add("bad", f"TVC gave up: tilt passed the {config['MAX_TILT_DEG']:g}° limit during boost. Raise the gains, gimbal travel or speed, or reduce instability (CP ahead of CG).")
     elif s["max_boost_tilt"] > 10:
@@ -1053,9 +1053,9 @@ def _merit(stats: list) -> float:
 
 def launch_margin(native, config, vehicle, sim, seeds=12) -> dict:
     """How much weaker the motor can be before the firmware misses the launch or sees it late.
-    The firmware needs an unbroken run of samples above the threshold, and motor vibration breaks
-    runs at random, so each thrust level (5 % steps) is flown with several noise seeds and has to
-    be detected in every one of them."""
+    The firmware needs an unbroken run of samples above the threshold, or 2 m/s of speed gained.
+    Vibration breaks the run at random and a weak motor is slow to reach the speed, so each thrust
+    level (5 % steps) is flown with several noise seeds and has to be detected in every one."""
     at, seed_at, curve = SIM3D_PARAMS.index("thrust_scale"), SIM3D_PARAMS.index("seed"), motor_curve(vehicle)
     params = sim_params(config, vehicle, sim)
     weakest = None
@@ -1101,16 +1101,14 @@ def tune_evaluate(native, config, vehicle, sim, flights=40, stress_flights=20, c
     missed = sum(n for why, n in lost.items() if why.startswith("launch"))
     if missed:
         add("bad", f"Launch was missed or detected late in {missed} flight(s), so TVC never took hold. With a weak motor or extra weight this "
-                   f"motor barely passes the {config['LAUNCH_ACCEL_G']:g} g launch threshold. Lower \"Launch at\" in Rocket setup "
-                   "(1.4–1.5 g) or save weight: gains can't fix this.")
+                   "motor barely lifts the rocket. Save weight or use a stronger motor: gains can't fix this.")
     margin = launch_margin(native, config, vehicle, sim)
     if not margin["detected"]:
-        add("bad", f"Launch is not detected even with a nominal motor: the {config['LAUNCH_ACCEL_G']:g} g threshold is above what this motor gives this rocket.")
+        add("bad", "Launch is not detected in time even with a nominal motor: it barely lifts this rocket.")
     elif margin["percent"] < 20 and not missed:
         add("bad" if margin["percent"] < 10 else "warn",
-            f"Launch detection has only about {margin['percent']:.0f} % of thrust in hand. Motor vibration keeps restarting the firmware's "
-            f"launch timer, so a motor that much weaker (cold day, heavier build) can leave TVC switched off for the whole flight. "
-            f"Lower \"Launch at\" in Rocket setup from {config['LAUNCH_ACCEL_G']:g} g to 1.4–1.5 g, or save weight. Gains can't fix this.")
+            f"Launch detection has only about {margin['percent']:.0f} % of thrust in hand: with a motor that much weaker (cold day, "
+            f"heavier build) TVC starts too late or not at all. Save weight or use a stronger motor. Gains can't fix this.")
     if lost.get("TVC lost control"):
         add("bad", f"TVC lost control in {lost['TVC lost control']} flight(s).")
     if lost.get("did not lift off"):

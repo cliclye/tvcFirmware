@@ -562,11 +562,15 @@ static void sim_step(Sim *s, float *rows, unsigned max_rows, unsigned *row_count
         memcpy(in.gyro_rad_s, gyro, sizeof(gyro));
         const EasyTVCAppOutput out = EasyTVC_AppStep(&s->app, &in);
         if (out.flight.state == EASYTVC_FLIGHT_IDLE) s->pad.armed = false;
+        if (out.flight.false_launch) {
+            s->launched = false;
+            EasyTVC_ChargeInit(&s->charge);
+        }
         if (!s->launched && out.flight.state == EASYTVC_FLIGHT_BOOST) {
             s->launched = true;
-            s->launch_ms = now_ms;
             s->summary[SIM3D_SUM_LAUNCH_T] = t - p[SIM3D_IGNITION_S];
         }
+        if (s->launched) s->launch_ms = s->app.flight.launch_ms;
         /* Judged while the motor really burns, not only while the firmware says BOOST: an early
          * COAST under thrust must not hide the end of the burn from the metrics. */
         const bool powered = out.flight.state == EASYTVC_FLIGHT_BOOST || (s->launched && s->thrust > 0.0f);
@@ -580,7 +584,7 @@ static void sim_step(Sim *s, float *rows, unsigned max_rows, unsigned *row_count
              * so a pinned gimbal then means nothing */
             if (powered) {
                 ++s->tvc_ticks;
-                if (fabsf(out.control.command[0]) > 0.98f || fabsf(out.control.command[1]) > 0.98f) ++s->saturated_ticks;
+                if (hypotf(out.control.command[0], out.control.command[1]) > 0.98f) ++s->saturated_ticks;
             }
         }
         /* recovery exactly as main.c does it: the release servo, and the ejection charge through

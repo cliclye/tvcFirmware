@@ -32,6 +32,8 @@
 #define TELEMETRY_FLAG_GYRO_SAT     0x10U
 #define TELEMETRY_FLAG_TVC_ACTIVE   0x20U
 #define TELEMETRY_FLAG_CTRL_FAULT   0x40U
+/* The board has sent the parachute out: release servo open, or the charge's output switched on (never
+ * for a charge behind locked outputs). It can't know whether the parachute came out. */
 #define TELEMETRY_FLAG_CHUTE_OPEN   0x80U
 
 /* Binary telemetry record - packed for SD card storage (32 bytes, 16 per sector). Body frame. */

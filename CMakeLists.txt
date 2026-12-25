@@ -20,6 +20,7 @@ set(EASYTVC_CORE_SOURCES
     Core/Src/bmi088.c
     Core/Src/bus.c
     Core/Src/easytvc_safety.c
+    Core/Src/flight_check.c
     Core/Src/flight_fsm.c
     Core/Src/logger.c
     Core/Src/nav.c
@@ -155,6 +156,11 @@ else()
     target_link_libraries(easytvc_test_preflight PRIVATE easytvc_core)
     target_compile_options(easytvc_test_preflight PRIVATE -Wall -Wextra -Werror -UNDEBUG)
 
+    # The whole board program flown on a simulated F15 rocket with the pyro outputs compiled in.
+    add_executable(easytvc_test_board_flight tests/test_board_flight.c)
+    target_link_libraries(easytvc_test_board_flight PRIVATE easytvc_core)
+    target_compile_options(easytvc_test_board_flight PRIVATE -Wall -Wextra -Werror -UNDEBUG)
+
     add_executable(easytvc_test_reliability tests/test_reliability.c)
     target_link_libraries(easytvc_test_reliability PRIVATE easytvc_core)
     target_compile_options(easytvc_test_reliability PRIVATE -Wall -Wextra -Werror -UNDEBUG)
@@ -197,6 +203,7 @@ else()
         add_test(NAME preflight_${scenario} COMMAND easytvc_test_preflight ${scenario})
         set_tests_properties(preflight_${scenario} PROPERTIES TIMEOUT 5)
     endforeach()
+    add_test(NAME easytvc_test_board_flight COMMAND easytvc_test_board_flight)
     add_test(NAME easytvc_test_reliability COMMAND easytvc_test_reliability)
     add_test(NAME easytvc_test_drivers COMMAND easytvc_test_drivers)
     add_test(NAME easytvc_test_logger COMMAND easytvc_test_logger)

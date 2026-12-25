@@ -173,13 +173,37 @@ static void app_rejects_bad_sample(void)
     EasyTVCAppInput in = {.accel_m_s2 = {0, 0, 9.80665f}, .dt_s = 0.005f,
         .sensors_healthy = true, .physical_arm_qualified = true, .software_arm_request = true};
     assert(EasyTVC_AppStep(&app, &in).flight.state == EASYTVC_FLIGHT_ARMED);
-    in.now_ms = 5;
     in.gyro_rad_s[0] = NAN;
-    EasyTVCAppOutput out = EasyTVC_AppStep(&app, &in);
-    /* Pre-launch: disarm, do not latch. */
+    EasyTVCAppOutput out = {0};
+    /* One bad sample may come right at ignition: it must not cancel the arm. */
+    for (in.now_ms = 5; in.now_ms < 105; in.now_ms += 5) {
+        out = EasyTVC_AppStep(&app, &in);
+        assert(out.flight.state == EASYTVC_FLIGHT_ARMED && !out.control.enabled && !out.control.fault);
+    }
+    /* Pre-launch, bad for 100 ms: disarm, do not latch. */
+    out = EasyTVC_AppStep(&app, &in);
     assert(out.flight.state == EASYTVC_FLIGHT_IDLE && !out.control.enabled && !out.control.fault);
     assert(isfinite(out.euler.roll_rad) && isfinite(out.nav.altitude_m));
     assert(!EasyTVC_AppApplySettings(&app, &app.settings, true));
+}
+
+/* Full deflection on both axes at once would swing the motor 1.4x past the travel of either. */
+static void diagonal_travel_is_limited(void)
+{
+    EasyTVCController c;
+    EasyTVCSettings s;
+    EasyTVC_SettingsDefault(&s);
+    for (unsigned i = 0; i < 2; ++i) { s.axis[i].kp = 40.0f; s.axis[i].output_rate_limit = 100.0f; }
+    for (unsigned k = 0; k < 24U; ++k) {
+        const float direction = (float)k * 0.2617994f, h = 0.5f * 0.35f;      /* 20 degrees off, all round */
+        const EasyTVCQuaternion q = {.w = cosf(h), .x = sinf(h) * cosf(direction), .y = sinf(h) * sinf(direction)};
+        EasyTVC_ControllerReset(&c);
+        EasyTVCControlOutput out = {0};
+        for (uint32_t t = 0; t < 200U; t += 5U) out = EasyTVC_ControllerStep(&c, &s, &q, t, t, 0.005f, true, true, true);
+        const float swing = sqrtf(out.command[0] * out.command[0] + out.command[1] * out.command[1]);
+        assert(out.enabled && swing > 0.99f && swing < 1.001f);
+        assert(out.command[0] * cosf(direction) + out.command[1] * sinf(direction) < -0.92f);   /* still aimed at the error */
+    }
 }
 
 /* Regression: one stale/slow sample on the pad used to latch the controller fault forever, so the
@@ -240,6 +264,7 @@ int main(void)
 {
     settings_roundtrip();
     controller_faults_and_axes();
+    diagonal_travel_is_limited();
     pid_saturation_and_invalid();
     protocol_guards();
     app_rejects_bad_sample();

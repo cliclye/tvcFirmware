@@ -42,10 +42,10 @@ void EasyTVC_FlightInit(EasyTVCFlightMachine *machine,
     machine->unhealthy_since_ms = now_ms;
 }
 
-/* In flight: unhealthy for config.sensor_fault_ms in a row. */
-static bool sensors_failed(EasyTVCFlightMachine *machine, const EasyTVCFlightInput *input)
+/* Bad data for config.sensor_fault_ms in a row. */
+static bool sensors_failed(EasyTVCFlightMachine *machine, const EasyTVCFlightInput *input, bool good)
 {
-    if (input->sensors_healthy && !input->sample_repeated) {
+    if (good) {
         machine->unhealthy_active = false;
         return false;
     }
@@ -56,26 +56,52 @@ static bool sensors_failed(EasyTVCFlightMachine *machine, const EasyTVCFlightInp
     return (uint32_t)(input->now_ms - machine->unhealthy_since_ms) >= machine->config.sensor_fault_ms;
 }
 
-/* A flat pressure trace can drive the estimated speed toward zero in flight.
- * Require independent signs of rest for the entire confirmation interval. */
-static void landed_check(EasyTVCFlightMachine *machine, const EasyTVCFlightInput *input)
+bool EasyTVC_FlightStill(float acceleration_magnitude_g, float rotation_rate_rad_s)
 {
-    if (!input->baro_stale && absolute_value(input->acceleration_magnitude_g - 1.0f) < 0.08f &&
-        input->rotation_rate_rad_s < 0.05f &&
-        absolute_value(input->vertical_speed_m_s) <= machine->config.landed_speed_m_s &&
-        (machine->config.landed_max_altitude_m <= 0.0f ||
-         absolute_value(input->altitude_m) <= machine->config.landed_max_altitude_m)) {
+    return absolute_value(acceleration_magnitude_g - 1.0f) < 0.08f && rotation_rate_rad_s < 0.05f;
+}
+
+static bool still(const EasyTVCFlightInput *input)
+{
+    return EasyTVC_FlightStill(input->acceleration_magnitude_g, input->rotation_rate_rad_s);
+}
+
+/* `condition` has held for landed_confirm_ms in a row. */
+static bool at_rest(EasyTVCFlightMachine *machine, const EasyTVCFlightInput *input, bool condition)
+{
+    if (condition) {
         if (!machine->landed_candidate_active) {
             machine->landed_candidate_active = true;
             machine->landed_candidate_ms = input->now_ms;
-        } else if (elapsed_at_least(input->now_ms,
+        } else {
+            return elapsed_at_least(input->now_ms,
                                     machine->landed_candidate_ms,
-                                    machine->config.landed_confirm_ms)) {
-            transition(machine, EASYTVC_FLIGHT_LANDED, input->now_ms);
+                                    machine->config.landed_confirm_ms);
         }
     } else {
         machine->landed_candidate_active = false;
     }
+    return false;
+}
+
+/* A flat pressure trace can drive the estimated speed toward zero in flight.
+ * Require independent signs of rest for the entire confirmation interval. */
+static void landed_check(EasyTVCFlightMachine *machine, const EasyTVCFlightInput *input)
+{
+    if (at_rest(machine, input, still(input) && !input->baro_stale &&
+                absolute_value(input->vertical_speed_m_s) <= machine->config.landed_speed_m_s &&
+                (machine->config.landed_max_altitude_m <= 0.0f ||
+                 absolute_value(input->altitude_m) <= machine->config.landed_max_altitude_m))) {
+        transition(machine, EASYTVC_FLIGHT_LANDED, input->now_ms);
+    }
+}
+
+static void launch(EasyTVCFlightMachine *machine, uint32_t now_ms)
+{
+    machine->launch_ms = now_ms;
+    machine->launched = true;
+    machine->unhealthy_active = false;       /* the sensor grace time starts fresh in flight */
+    transition(machine, EASYTVC_FLIGHT_BOOST, now_ms);
 }
 
 EasyTVCFlightOutput EasyTVC_FlightStep(EasyTVCFlightMachine *machine,
@@ -89,6 +115,7 @@ EasyTVCFlightOutput EasyTVC_FlightStep(EasyTVCFlightMachine *machine,
         .tvc_enabled = false,
         .drogue_deploy_requested = false,
         .main_deploy_requested = false,
+        .false_launch = false,
         .fault = false,
     };
 
@@ -103,11 +130,9 @@ EasyTVCFlightOutput EasyTVC_FlightStep(EasyTVCFlightMachine *machine,
         machine->burnout_candidate_active = false;
         machine->landed_candidate_active = false;
     }
-    if (!valid && machine->state == EASYTVC_FLIGHT_ARMED) {
-        transition(machine, EASYTVC_FLIGHT_IDLE, input->now_ms);
-    } else if (machine->state != EASYTVC_FLIGHT_IDLE && machine->state != EASYTVC_FLIGHT_ARMED &&
-               machine->state != EASYTVC_FLIGHT_LANDED && machine->state != EASYTVC_FLIGHT_FAULT &&
-               (!finite || sensors_failed(machine, input))) {
+    if (machine->state != EASYTVC_FLIGHT_IDLE && machine->state != EASYTVC_FLIGHT_ARMED &&
+        machine->state != EASYTVC_FLIGHT_LANDED && machine->state != EASYTVC_FLIGHT_FAULT &&
+        (!finite || sensors_failed(machine, input, input->sensors_healthy && !input->sample_repeated))) {
         /* in flight: garbage numbers at once, unhealthy sensors only once it has lasted */
         transition(machine, EASYTVC_FLIGHT_FAULT, input->now_ms);
     }
@@ -115,9 +140,17 @@ EasyTVCFlightOutput EasyTVC_FlightStep(EasyTVCFlightMachine *machine,
         transition(machine, EASYTVC_FLIGHT_FAULT, input->now_ms);
     }
 
+    if (machine->launched && input->on_ground &&
+        elapsed_at_least(input->now_ms, machine->launch_ms, machine->config.ground_clock_ms)) {
+        /* A knock or a grab was taken for a launch: no backup timer may run out on the ground. If it
+         * does fly after all, the clock goes on from about the right time. */
+        machine->launch_ms = input->now_ms - machine->config.ground_clock_ms;
+    }
+
     switch (machine->state) {
     case EASYTVC_FLIGHT_IDLE:
         machine->launch_candidate_active = false;
+        machine->unhealthy_active = false;
         if (fresh && input->physical_arm_qualified &&
             input->software_arm_request) {
             transition(machine, EASYTVC_FLIGHT_ARMED, input->now_ms);
@@ -125,14 +158,20 @@ EasyTVCFlightOutput EasyTVC_FlightStep(EasyTVCFlightMachine *machine,
         break;
 
     case EASYTVC_FLIGHT_ARMED:
-        machine->unhealthy_active = false;   /* the grace timer starts fresh in flight */
-        /* Still on the pad: a bad sample disarms (the pad must re-qualify) rather than latching
-         * FAULT, which could only be cleared by a power cycle. */
-        if (!input->sensors_healthy || !input->physical_arm_qualified ||
-            !input->software_arm_request) {
+        /* Still on the pad: bad data disarms (the pad must re-qualify) rather than latching FAULT,
+         * which could only be cleared by a power cycle. It takes the same grace time as in flight:
+         * a bad sample can never count toward a launch, and one clipped reading at ignition must
+         * not cancel the arm, or the rocket flies with no steering and no parachute. */
+        if (!input->physical_arm_qualified || !input->software_arm_request ||
+            sensors_failed(machine, input, valid)) {
             transition(machine, EASYTVC_FLIGHT_IDLE, input->now_ms);
+            break;
+        }
+        if (fresh && machine->config.launch_speed_m_s > 0.0f &&
+            input->gained_speed_m_s >= machine->config.launch_speed_m_s) {
+            launch(machine, input->now_ms);
         } else if (fresh && input->acceleration_magnitude_g >= machine->config.launch_accel_g &&
-                   input->axial_acceleration_g >= input->acceleration_magnitude_g * 0.9f) {
+            input->axial_acceleration_g >= input->acceleration_magnitude_g * 0.9f) {
             /* Thrust pushes along the rocket: nearly all of the acceleration must be axial, so a
              * sideways knock on the pad (high total, little along the nose) is not a launch. */
             if (!machine->launch_candidate_active) {
@@ -141,9 +180,7 @@ EasyTVCFlightOutput EasyTVC_FlightStep(EasyTVCFlightMachine *machine,
             } else if (elapsed_at_least(input->now_ms,
                                         machine->launch_candidate_ms,
                                         machine->config.launch_confirm_ms)) {
-                machine->launch_ms = input->now_ms;
-                machine->launched = true;
-                transition(machine, EASYTVC_FLIGHT_BOOST, input->now_ms);
+                launch(machine, input->now_ms);
             }
         } else {
             machine->launch_candidate_active = false;
@@ -152,6 +189,10 @@ EasyTVCFlightOutput EasyTVC_FlightStep(EasyTVCFlightMachine *machine,
 
     case EASYTVC_FLIGHT_BOOST:
         if (!fresh) break;
+        if (input->on_ground && at_rest(machine, input, still(input))) {
+            output.false_launch = true;
+            break;
+        }
         if (elapsed_at_least(input->now_ms, machine->launch_ms, machine->config.minimum_boost_ms) &&
             input->axial_acceleration_g < machine->config.burnout_axial_accel_g) {
             if (!machine->burnout_candidate_active) {
@@ -170,8 +211,14 @@ EasyTVCFlightOutput EasyTVC_FlightStep(EasyTVCFlightMachine *machine,
 
     case EASYTVC_FLIGHT_COAST:
         if (!fresh) break;
+        if (input->on_ground) {
+            /* tilted over after a false launch, the axial reading looks like burnout: there is no
+             * apogee without a flight */
+            output.false_launch = at_rest(machine, input, still(input));
+            break;
+        }
         if (elapsed_at_least(input->now_ms, machine->launch_ms, machine->config.failsafe_apogee_ms) ||
-            (!input->baro_stale && input->vertical_speed_m_s <= 0.0f &&
+            (!input->baro_stale && input->vertical_speed_m_s <= 0.0f && !input->still_climbing &&
              elapsed_at_least(input->now_ms, machine->launch_ms, machine->config.minimum_apogee_ms))) {
             machine->drogue_requested = true;
             drogue_event = true;
@@ -217,6 +264,14 @@ EasyTVCFlightOutput EasyTVC_FlightStep(EasyTVCFlightMachine *machine,
     default:
         transition(machine, EASYTVC_FLIGHT_FAULT, input->now_ms);
         break;
+    }
+
+    if (output.false_launch) {
+        /* back to waiting for the real one: still armed, so tipping it over or DISARM from the
+         * ground works again, and a launch a moment later still gets its steering and parachute */
+        machine->launched = false;
+        machine->launch_candidate_active = false;
+        transition(machine, EASYTVC_FLIGHT_ARMED, input->now_ms);
     }
 
     output.state = machine->state;

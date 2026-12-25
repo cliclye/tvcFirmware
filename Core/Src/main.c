@@ -88,6 +88,7 @@
 
 #define PAD_STILL_GYRO_RAD_S 0.05f   /* ~3 deg/s */
 #define DISARM_CONFIRM_MS    500U
+#define READY_GRACE_MS       500U    /* armed: a not-ready spell shorter than this does not disarm */
 #define LOCATOR_AFTER_MS     20000U  /* start the locator beeper this long after launch */
 
 #define GRAVITY              9.80665f
@@ -773,6 +774,15 @@ static void charge_from(const EasyTVCTunables *t)
         .fire_ms = t->pyro_fire_ms, .deploy_alt_m = t->pyro_deploy_alt_m};
 }
 
+/* The flight clock is held on the ground (flight_fsm.h) at a point no backup timer has reached. */
+static uint32_t ground_clock_ms(const EasyTVCTunables *t)
+{
+    uint32_t clock = 2500U;
+    if (EASYTVC_CHUTE_CHANNEL != 0 && t->chute_backup_ms / 2U < clock) clock = t->chute_backup_ms / 2U;
+    if (EASYTVC_PYRO_CHUTE_CHANNEL != 0 && t->pyro_backup_ms / 2U < clock) clock = t->pyro_backup_ms / 2U;
+    return clock;
+}
+
 static bool apply_vehicle_config(uint32_t now_ms)
 {
     const EasyTVCSettings s = settings_from(&tun);
@@ -781,6 +791,7 @@ static bool apply_vehicle_config(uint32_t now_ms)
     app.flight_config.launch_confirm_ms = EASYTVC_LAUNCH_CONFIRM_MS;
     app.flight_config.tvc_enable_delay_ms = EASYTVC_TVC_ENABLE_DELAY_MS;
     app.flight_config.failsafe_apogee_ms = tun.chute_backup_ms;
+    app.flight_config.ground_clock_ms = ground_clock_ms(&tun);
     EasyTVC_FlightInit(&app.flight, &app.flight_config, now_ms);
     return EasyTVC_AppApplySettings(&app, &s, false);
 }
@@ -798,6 +809,7 @@ static bool apply_tunables_now(const EasyTVCTunables *t)
     charge_from(&tun);
     app.flight_config.failsafe_apogee_ms = tun.chute_backup_ms;
     app.flight.config.failsafe_apogee_ms = tun.chute_backup_ms;
+    app.flight_config.ground_clock_ms = app.flight.config.ground_clock_ms = ground_clock_ms(&tun);
     return true;
 }
 
@@ -957,6 +969,7 @@ int main(void)
 
     bool launched = false;
     uint32_t launch_ms = 0;
+    uint32_t last_ready_ms = 0;
     /* A reset in the air opens the release servo at once. With no release servo there is
      * nothing to open: don't report a chute that cannot have opened. */
     bool chute_open = recovery_boot && EASYTVC_CHUTE_CHANNEL != 0;
@@ -1062,8 +1075,14 @@ int main(void)
                                   (!EASYTVC_REQUIRE_SD || (logger.initialized && !logger.region_full &&
                                                           logger.write_errors == 0U));
         const bool was_armed = pad.armed;
+        /* Once armed, a hiccup (one slow barometer read, one card error) must not disarm the rocket
+         * in the very moment it lifts off: it would fly with no steering and no parachute. A
+         * problem that lasts still disarms. Arming itself needs everything to be ready. */
+        if (flight_ready) last_ready_ms = now_ms;
+        const bool still_ready = flight_ready ||
+                                 (pad.armed && (uint32_t)(now_ms - last_ready_ms) < READY_GRACE_MS);
         float new_bias[3];
-        if (EasyTVC_PadArmStep(&pad, &pad_config, app.flight.state, flight_ready && arm_request, imu_fresh,
+        if (EasyTVC_PadArmStep(&pad, &pad_config, app.flight.state, still_ready && arm_request, imu_fresh,
                                accel_body, gyro_body, bmi088.gyro_rad_s, now_ms, new_bias)) {
             /* Re-take the gyro bias on the pad, right before flight: the power-up calibration may
              * have been done in someone's hand. */
@@ -1107,8 +1126,14 @@ int main(void)
         if (state == EASYTVC_FLIGHT_IDLE) {
             pad.armed = false;   /* the state machine refused or dropped the arm: re-qualify */
         }
-        if (EASYTVC_ARM_NEEDS_GROUND && !launched &&
-            ((was_armed && !pad.armed) || (arm_request && !flight_ready))) {
+        if (output.flight.false_launch) {
+            /* a knock, or someone grabbed the armed rocket: it never left the ground and is at
+             * rest again. Forget the launch; it is still armed (DISARM works again). */
+            launched = false;
+            EasyTVC_ChargeInit(&charge);
+            send_event(now_ms, "FALSE_LAUNCH");
+        } else if (EASYTVC_ARM_NEEDS_GROUND && !launched &&
+            ((was_armed && !pad.armed) || (arm_request && !still_ready))) {
             /* Disarmed on its own (tipped, a bad sample): the request ends here too. Arming again
              * takes a fresh slide-to-arm from the ground, never an automatic re-arm. */
             arm_request = false;
@@ -1117,7 +1142,11 @@ int main(void)
         }
         if (!launched && state == EASYTVC_FLIGHT_BOOST) {
             launched = true;
-            launch_ms = now_ms;
+        }
+        if (launched) {
+            /* the flight clock: earlier than the detection if only the barometer saw the launch, and
+             * held while the rocket is known to be still on the ground (flight_fsm.h) */
+            launch_ms = app.flight.launch_ms;
         }
 
         uint16_t pulse_a = output.control.pulse_us[0];
@@ -1191,6 +1220,7 @@ int main(void)
             tvc_active = false;
         }
         write_outputs(pulse_a, pulse_b, chute_open);
+        const bool chute_sent = chute_open || (EASYTVC_PYRO_OUTPUTS_COMPILED_IN && charge.fired);
 
         /* ---- SD logging (never blocks the loop) ---- */
         float tilt[2];
@@ -1219,7 +1249,7 @@ int main(void)
                                      (bmi088.gyro_saturated ? TELEMETRY_FLAG_GYRO_SAT : 0U) |
                                      (tvc_active ? TELEMETRY_FLAG_TVC_ACTIVE : 0U) |
                                      (ctrl_fault ? TELEMETRY_FLAG_CTRL_FAULT : 0U) |
-                                     (chute_open ? TELEMETRY_FLAG_CHUTE_OPEN : 0U));
+                                     (chute_sent ? TELEMETRY_FLAG_CHUTE_OPEN : 0U));
             record.marker = TELEMETRY_MARKER;
             (void)DataLogger_Log(&logger, &record);
         }
@@ -1286,7 +1316,7 @@ int main(void)
                                     (bmi088.accel_saturated ? EASYTVC_TLM_ACCEL_SAT : 0U) |
                                     (bmi088.gyro_saturated ? EASYTVC_TLM_GYRO_SAT : 0U) |
                                     (tvc_active ? EASYTVC_TLM_TVC : 0U) | (ctrl_fault ? EASYTVC_TLM_CTRL_FAULT : 0U) |
-                                    (chute_open ? EASYTVC_TLM_CHUTE : 0U) | (pad.armed ? EASYTVC_TLM_ARMED : 0U) |
+                                    (chute_sent ? EASYTVC_TLM_CHUTE : 0U) | (pad.armed ? EASYTVC_TLM_ARMED : 0U) |
                                     (recovery_boot ? EASYTVC_TLM_RECOVERY : 0U) |
                                     (preview_active() ? EASYTVC_TLM_SERVO_TEST : 0U) |
                                     (!launched && flight_ready ? EASYTVC_TLM_PREFLIGHT_OK : 0U) |

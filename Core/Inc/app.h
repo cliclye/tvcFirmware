@@ -2,6 +2,7 @@
 
 #include "attitude.h"
 #include "easytvc_safety.h"
+#include "flight_check.h"
 #include "flight_fsm.h"
 #include "logger.h"
 #include "nav.h"
@@ -59,11 +60,17 @@ typedef struct {
     /* Time not yet integrated into the attitude because the samples were unusable (IMU dropout):
      * added to the next good sample's step, so a gap doesn't lose the rotation that happened in it. */
     float missed_s;
+    /* While armed: upward speed gained over about the last two seconds, accelerometer only. */
+    float gained_speed_m_s;
+    /* After launch detection: did it really leave the pad, and is it still climbing? */
+    EasyTVCFlightCheck check;
     /* Last fresh IMU timestamp. Replays cannot move this watermark backwards. */
     uint32_t last_sample_ms;
     bool sample_seen;
 } EasyTVCApp;
 
 void EasyTVC_AppInit(EasyTVCApp *app, uint32_t now_ms);
+/* Launch was "detected", but both sensors agree the rocket never left the pad (flight_check.h). */
+bool EasyTVC_AppOnGround(const EasyTVCApp *app);
 bool EasyTVC_AppApplySettings(EasyTVCApp *app, const EasyTVCSettings *settings, bool physical_arm);
 EasyTVCAppOutput EasyTVC_AppStep(EasyTVCApp *app, const EasyTVCAppInput *input);

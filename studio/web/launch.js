@@ -406,7 +406,7 @@ function renderVehicleResults() {
   else if (e.tw < 2) add("bad", `Thrust/weight ${e.tw.toFixed(2)} is too low: the rocket leaves the pad very slowly, wind tilts it more, and launch detection gets unreliable. Make it lighter (TVC steering itself comes from thrust, not speed).`);
   else if (e.tw < 2.5) add("warn", `Thrust/weight ${e.tw.toFixed(2)}: a slow, gentle ascent. Fine for TVC; also check the motor maker's max liftoff weight.`);
   else add("good", `Thrust/weight ${e.tw.toFixed(2)}: OK.`);
-  if (cfg && e.tw < cfg.LAUNCH_ACCEL_G + 0.3) add("warn", `Average acceleration ${e.tw.toFixed(2)} g is close to the launch threshold (${cfg.LAUNCH_ACCEL_G} g). Launch then depends on the motor's initial thrust spike. Check the thrust curve, or lower the threshold.`);
+  if (cfg && e.tw < cfg.LAUNCH_ACCEL_G + 0.3) add("warn", `Average acceleration ${e.tw.toFixed(2)} g is close to the launch threshold (${cfg.LAUNCH_ACCEL_G} g). Launch is then seen from the motor's first thrust spike or, a moment later, from the speed gained. Lowering the threshold only makes a knock pass for a launch more easily.`);
   const massWarning = motorMassWarning(e);
   if (massWarning) add("bad", massWarning);
   if (e.liftoff > 0.4 && /\bE12\b/i.test(vehicle.motor.name)) add("warn", "Over 400 g on an E12 class motor.");
@@ -650,18 +650,24 @@ const CHECKLIST = [
     ["p-battery", "2S LiPo fully charged (≥ 8.2 V on a meter)"],
     ["p-sd", "SD card in the board"],
     ["p-motor2", "Motor fitted and retained in the gimbal; Rocket setup has this motor and its thrust curve"],
-    ["p-chute2", "Parachute packed with Nomex; ejection charge fitted and wired to the pyro channel"]]},
+    ["p-chute3", "Parachute packed with Nomex; ejection charge fitted, but its wire to the pyro terminal still open (switch or pull-pin out)"]]},
   {id: "pad", title: "3 · At the pad", items: [
     ["l-wind", "Low wind (calm for a first flight); clear field; spectators back"],
     ["l-stand2", "Launch stand within 3° of vertical; rocket free to leave it"],
     ["l-igniter", "Igniter fitted; launch controller safe (key out)"],
     ["l-power", "Battery connected: beep and gimbal sweep seen"],
+    ["l-charge", "Only now, nose pointing away from everyone: the charge's wire connected (switch closed or pull-pin in)"],
     ["l-armed2", "Slide to arm in Studio, hands off: green LED solid + chirp every second (ARMED), no red LED"],
     ["l-launch", "Controller armed, countdown, launch"]]},
   {id: "after", title: "4 · After the flight", items: [
     ["a-recover", "Rocket recovered; battery disconnected"],
     ["a-log", "Session read in Flight logs"]]},
 ];
+/* An armed rocket with a live charge and somebody walking up to it: the moment to have a plan for. */
+const DUD = ["Key out of the launch controller. Nobody goes near the rocket for 60 seconds.",
+  "Press DISARM in Live and wait until it says IDLE: the chirping stops and the green LED blinks.",
+  "Walk up from the side and stay out of line with the nose. Open the charge's wire first (switch or pull-pin), then unplug the battery.",
+  "Only then touch anything else. Never pull the two halves apart while the charge is connected."];
 const PACKING = ["Rocket + gimbal", "Motors (+ spares)", "Igniters (+ spares)", "Launch controller + its battery", "Launch stand",
   "Charged 2S LiPo + spare", "LiPo safe bag", "Laptop with EasyTVC Studio", "USB-C data cable", "USB-UART adapter + jumper wires",
   "SD card + card reader", "Parachute, wadding / Nomex", "Spare servo + pushrods", "Small screwdrivers / hex keys", "Tape, zip ties, CA glue",
@@ -751,6 +757,9 @@ function renderChecklists() {
       card.append(el("label", {class: "check-item"}, box, el("span", {text})));
     });
     wrap.append(card);
+    if (section.id === "pad") wrap.append(el("article", {class: "card"},
+      el("div", {class: "card-heading"}, el("h2", {text: "If the motor doesn't light"})),
+      ...DUD.map((text, i) => el("div", {class: "check-item"}, el("strong", {text: `${i + 1}`}), el("span", {text})))));
   }
   const packing = appState.packing || {};
   const card = el("article", {class: "card"}, el("div", {class: "card-heading"}, el("h2", {text: "Launch-day kit"}),
@@ -1023,7 +1032,7 @@ function showLog(result) {
   $("log-summary").replaceChildren(tile("SESSION", String(result.session)), tile("RECORDS", String(result.count)), tile("DURATION", `${s.duration_s.toFixed(1)} s`),
     tile("FLEW", s.flew ? "yes" : "no"), tile("MAX ALTITUDE", `${s.max_alt_m.toFixed(1)} m`),
     tile("WORST BOOST TILT", s.worst_boost_tilt_deg == null ? "—" : `${s.worst_boost_tilt_deg.toFixed(1)}°`, s.worst_boost_tilt_deg > 15 ? "bad" : ""),
-    tile("PARACHUTE", s.chute_open_s == null ? "not opened" : `${s.chute_open_s.toFixed(2)} s`), tile("CONTROLLER FAULT", s.fault_s == null ? "none" : `${s.fault_s.toFixed(2)} s`, s.fault_s == null ? "" : "bad"));
+    tile("PARACHUTE", s.chute_open_s == null ? "not sent out" : `sent out ${s.chute_open_s.toFixed(2)} s`), tile("CONTROLLER FAULT", s.fault_s == null ? "none" : `${s.fault_s.toFixed(2)} s`, s.fault_s == null ? "" : "bad"));
   $("log-title").textContent = result.kind === "telemetry" ? `Live telemetry recording · ${result.source || result.saved_name || ""}` : `Session ${result.session}`;
   $("log-header").textContent = `${result.header}  ·  ${result.source}`;
   $("log-events").replaceChildren(...result.events.map(e => el("li", {class: /FAULT/.test(e.event) ? "bad" : ""}, el("time", {text: `${e.t.toFixed(2)} s`}), el("span", {text: e.event}))));

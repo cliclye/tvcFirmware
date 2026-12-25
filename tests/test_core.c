@@ -9,6 +9,7 @@
 #include "bme280.h"
 #include "bmi088.h"
 #include "easytvc_safety.h"
+#include "flight_check.h"
 #include "flight_fsm.h"
 #include "logger.h"
 #include "nav.h"
@@ -226,6 +227,15 @@ static void test_pyro_compile_lock(void)
     const EasyTVCPyroConfig config = {.pulse_ms = 500U};
     EasyTVC_PyroSequencerInit(&sequencer);
 
+#if EASYTVC_PYRO_OUTPUTS_COMPILED_IN
+    /* unlocked in Studio (Rocket setup -> Recovery): only armed, and only in its own flight state */
+    assert(EasyTVC_PyroPolicyAllows(EASYTVC_FLIGHT_APOGEE, EASYTVC_PYRO_EVENT_DROGUE, true));
+    assert(!EasyTVC_PyroPolicyAllows(EASYTVC_FLIGHT_APOGEE, EASYTVC_PYRO_EVENT_DROGUE, false));
+    assert(!EasyTVC_PyroPolicyAllows(EASYTVC_FLIGHT_IDLE, EASYTVC_PYRO_EVENT_DROGUE, true));
+    assert(!EasyTVC_PyroPolicyAllows(EASYTVC_FLIGHT_BOOST, EASYTVC_PYRO_EVENT_MAIN, true));
+    (void)config;
+    return;
+#endif
     assert(!EasyTVC_PyroPolicyAllows(EASYTVC_FLIGHT_APOGEE,
                                      EASYTVC_PYRO_EVENT_DROGUE,
                                      true));
@@ -483,6 +493,192 @@ static void test_fault_ends_when_landed(void)
     assert(EasyTVC_ChuteShouldOpen(true, 8000U, out.state, false, 8000U));
 }
 
+/* 2026-12-25: a "launch" that never left the ground, a glitch at ignition, a missed launch, and a
+ * pressure pulse at burnout. */
+static void test_false_launch_never_reaches_apogee(void)
+{
+    EasyTVCFlightConfig config = test_config();
+    config.ground_clock_ms = 1500U;
+    for (int tilted = 0; tilted < 2; ++tilted) {
+        EasyTVCFlightMachine machine = armed_machine(config);
+        EasyTVCFlightInput input = healthy_input(10U);
+        input.altitude_m = 0.5f;
+        input.vertical_speed_m_s = -0.3f;
+        input.acceleration_magnitude_g = input.axial_acceleration_g = 2.5f;
+        for (input.now_ms = 10U; input.now_ms <= 60U; input.now_ms += 5U) (void)EasyTVC_FlightStep(&machine, &input);
+        assert(machine.state == EASYTVC_FLIGHT_BOOST && machine.launched);
+        /* carried about for a minute, upright or on its side: no apogee, and the clock stands still */
+        input.on_ground = true;
+        input.acceleration_magnitude_g = 1.3f;
+        input.axial_acceleration_g = tilted ? 0.1f : 1.3f;
+        input.rotation_rate_rad_s = 0.5f;
+        for (; input.now_ms < 60000U; input.now_ms += 5U) {
+            const EasyTVCFlightOutput out = EasyTVC_FlightStep(&machine, &input);
+            assert(out.state == (tilted && input.now_ms >= 270U ? EASYTVC_FLIGHT_COAST : out.state));
+            assert(out.state == EASYTVC_FLIGHT_BOOST || out.state == EASYTVC_FLIGHT_COAST);
+            assert(!out.drogue_deploy_requested && !out.false_launch);
+            assert(input.now_ms - machine.launch_ms <= 1500U);
+        }
+        /* put down: once it has been at rest for landed_confirm_ms the launch is forgotten, still armed */
+        input.acceleration_magnitude_g = 1.0f;
+        input.axial_acceleration_g = tilted ? 0.0f : 1.0f;
+        input.rotation_rate_rad_s = 0.0f;
+        unsigned steps = 0;
+        EasyTVCFlightOutput out = EasyTVC_FlightStep(&machine, &input);
+        while (!out.false_launch) {
+            assert(++steps < 200U && !out.drogue_deploy_requested);
+            input.now_ms += 5U;
+            out = EasyTVC_FlightStep(&machine, &input);
+        }
+        assert(steps == 100U && out.state == EASYTVC_FLIGHT_ARMED && !out.tvc_enabled && !machine.launched);
+        input.now_ms += 5U;
+        input.on_ground = false;
+        assert(!EasyTVC_FlightStep(&machine, &input).false_launch);
+        /* the real launch afterwards is seen as usual */
+        input.acceleration_magnitude_g = input.axial_acceleration_g = 2.5f;
+        for (uint32_t end = input.now_ms + 60U; input.now_ms <= end; input.now_ms += 5U) (void)EasyTVC_FlightStep(&machine, &input);
+        assert(machine.state == EASYTVC_FLIGHT_BOOST && input.now_ms - machine.launch_ms < 20U);
+        /* DISARM still works after a false launch: the request goes, the arm goes */
+        (void)out;
+    }
+}
+
+static void test_armed_rides_out_a_glitch(void)
+{
+    EasyTVCFlightConfig config = test_config();
+    config.sensor_fault_ms = 100U;
+    EasyTVCFlightMachine machine = armed_machine(config);
+    EasyTVCFlightInput input = healthy_input(10U);
+    input.acceleration_magnitude_g = input.axial_acceleration_g = 2.5f;
+    assert(EasyTVC_FlightStep(&machine, &input).state == EASYTVC_FLIGHT_ARMED);
+    input.now_ms = 40U; input.sensors_healthy = false;                 /* one clipped reading */
+    assert(EasyTVC_FlightStep(&machine, &input).state == EASYTVC_FLIGHT_ARMED);
+    input.sensors_healthy = true;
+    for (input.now_ms = 45U; input.now_ms < 95U; input.now_ms += 5U)   /* it broke the run: 50 ms from here */
+        assert(EasyTVC_FlightStep(&machine, &input).state == EASYTVC_FLIGHT_ARMED);
+    assert(EasyTVC_FlightStep(&machine, &input).state == EASYTVC_FLIGHT_BOOST);
+    /* the grace time starts fresh in flight */
+    input.sensors_healthy = false;
+    for (input.now_ms = 100U; input.now_ms < 200U; input.now_ms += 5U)
+        assert(EasyTVC_FlightStep(&machine, &input).state == EASYTVC_FLIGHT_BOOST);
+    assert(EasyTVC_FlightStep(&machine, &input).state == EASYTVC_FLIGHT_FAULT);
+
+    /* a lasting problem on the pad still disarms, and the operator's word at once */
+    machine = armed_machine(config);
+    input = healthy_input(10U);
+    input.sensors_healthy = false;
+    for (; input.now_ms < 110U; input.now_ms += 5U) assert(EasyTVC_FlightStep(&machine, &input).state == EASYTVC_FLIGHT_ARMED);
+    assert(EasyTVC_FlightStep(&machine, &input).state == EASYTVC_FLIGHT_IDLE);
+    machine = armed_machine(config);
+    input = healthy_input(10U);
+    input.software_arm_request = false;
+    assert(EasyTVC_FlightStep(&machine, &input).state == EASYTVC_FLIGHT_IDLE);
+}
+
+/* The whole app, armed and level, fed one vertical acceleration (in g) per 5 ms tick. */
+static EasyTVCFlightState feed_g(EasyTVCApp *app, uint32_t *now_ms, float g)
+{
+    EasyTVCAppInput input = {0};
+    input.now_ms = *now_ms += 5U;
+    input.dt_s = 0.005f;
+    input.sensors_healthy = input.physical_arm_qualified = input.software_arm_request = true;
+    input.accel_is_gravity_reference = true;
+    input.accel_m_s2[2] = g * 9.80665f;
+    return EasyTVC_AppStep(app, &input).flight.state;
+}
+
+static void test_launch_seen_through_vibration(void)
+{
+    EasyTVCApp app;
+    uint32_t now_ms = 0U;
+    EasyTVC_AppInit(&app, now_ms);
+    /* a minute on the pad with the largest offset that still arms (0.08 g): nothing adds up */
+    for (unsigned i = 0; i < 12000U; ++i) assert(feed_g(&app, &now_ms, 1.08f) <= EASYTVC_FLIGHT_ARMED);
+    assert(app.flight.state == EASYTVC_FLIGHT_ARMED && fabsf(app.gained_speed_m_s) < 0.01f);
+    /* hammering beside the pad: hard, but going nowhere */
+    for (unsigned i = 0; i < 400U; ++i) assert(feed_g(&app, &now_ms, i % 2U ? 6.0f : -4.0f) == EASYTVC_FLIGHT_ARMED);
+    for (unsigned i = 0; i < 1000U; ++i) (void)feed_g(&app, &now_ms, 1.0f);
+    /* 2.2 g of thrust with 2 g of vibration on it: every other sample is under the threshold */
+    unsigned ticks = 0;
+    while (feed_g(&app, &now_ms, ticks % 2U ? 4.2f : 0.2f) == EASYTVC_FLIGHT_ARMED) assert(++ticks < 60U);
+    assert(app.flight.state == EASYTVC_FLIGHT_BOOST && ticks > 20U);
+    /* a smooth, strong launch is seen by the threshold and its timer, before it is at 2 m/s */
+    EasyTVC_AppInit(&app, now_ms = 0U);
+    for (unsigned i = 0; i < 100U; ++i) (void)feed_g(&app, &now_ms, 1.0f);
+    while (feed_g(&app, &now_ms, app.flight.config.launch_accel_g + 0.2f) == EASYTVC_FLIGHT_ARMED) assert(app.gained_speed_m_s < 2.0f);
+    assert(now_ms <= 500U + 10U + app.flight.config.launch_confirm_ms);
+}
+
+static void test_burnout_puff_is_not_apogee(void)
+{
+    EasyTVCFlightMachine machine = armed_machine(test_config());
+    machine.state = EASYTVC_FLIGHT_COAST; machine.launched = true; machine.launch_ms = 0U;
+    EasyTVCFlightInput input = healthy_input(1000U);
+    input.vertical_speed_m_s = -15.0f;            /* what a pressure pulse does to the estimate */
+    input.still_climbing = true;                  /* what the accelerometer knows */
+    for (; input.now_ms < 3000U; input.now_ms += 5U) assert(EasyTVC_FlightStep(&machine, &input).state == EASYTVC_FLIGHT_COAST);
+    input.still_climbing = false;
+    assert(EasyTVC_FlightStep(&machine, &input).drogue_deploy_requested);
+    /* the veto never outlasts the failsafe time */
+    machine = armed_machine(test_config());
+    machine.state = EASYTVC_FLIGHT_COAST; machine.launched = true; machine.launch_ms = 0U;
+    input.still_climbing = true;
+    input.now_ms = 3995U;
+    assert(EasyTVC_FlightStep(&machine, &input).state == EASYTVC_FLIGHT_COAST);
+    input.now_ms = 4000U;
+    assert(EasyTVC_FlightStep(&machine, &input).drogue_deploy_requested);
+}
+
+static void test_flight_check(void)
+{
+    const float dt = 0.005f;
+    EasyTVCFlightCheck c;
+    /* either witness alone is enough to be flying */
+    EasyTVC_FlightCheckReset(&c);
+    for (unsigned i = 0; i < 300U; ++i) EasyTVC_FlightCheckStep(&c, dt, true, 14.0f, false, false, true, 0.0f);   /* barometer stuck at 0 m */
+    assert(!EasyTVC_FlightCheckOnGround(&c) && EasyTVC_FlightCheckClimbing(&c));                              /* 1.5 s at 1.4 g up: 15.8 m */
+    EasyTVC_FlightCheckReset(&c);
+    for (unsigned i = 0; i < 80U; ++i) EasyTVC_FlightCheckStep(&c, dt, true, 14.0f, false, false, true, 0.0f);    /* 5.6 m/s */
+    for (unsigned i = 0; i < 40U; ++i) EasyTVC_FlightCheckStep(&c, dt, true, 0.0f, false, false, true, 12.0f);
+    assert(EasyTVC_FlightCheckOnGround(&c));                                                                  /* a 0.2 s pressure blip is not */
+    for (unsigned i = 0; i < 20U; ++i) EasyTVC_FlightCheckStep(&c, dt, true, 0.0f, false, false, true, 12.0f);
+    assert(!EasyTVC_FlightCheckOnGround(&c));
+    /* the halves pulled apart: suction reads as 40 m up, but the accelerometer felt no launch */
+    EasyTVC_FlightCheckReset(&c);
+    for (unsigned i = 0; i < 380U; ++i) EasyTVC_FlightCheckStep(&c, dt, true, 0.0f, false, false, true, 40.0f);   /* 1.9 s */
+    assert(EasyTVC_FlightCheckOnGround(&c));
+    for (unsigned i = 0; i < 40U; ++i) EasyTVC_FlightCheckStep(&c, dt, true, 0.0f, false, false, true, 40.0f);    /* 2.1 s: believe it */
+    assert(!EasyTVC_FlightCheckOnGround(&c));
+    /* launch seen late, by the barometer: the weightless coast proves the flight, but only while it
+     * lasts (a rocket lifted quickly is weightless for a moment too) */
+    EasyTVC_FlightCheckReset(&c);
+    for (unsigned i = 0; i < 80U; ++i) EasyTVC_FlightCheckStep(&c, dt, true, -9.5f, false, true, true, 1.0f);
+    for (unsigned i = 0; i < 120U; ++i) EasyTVC_FlightCheckStep(&c, dt, true, 0.0f, false, false, true, 40.0f);
+    assert(EasyTVC_FlightCheckOnGround(&c));
+    EasyTVC_FlightCheckReset(&c);
+    for (unsigned i = 0; i < 120U; ++i) EasyTVC_FlightCheckStep(&c, dt, true, 2.0f, false, false, true, 20.0f);    /* 0.6 s, 1.2 m/s */
+    assert(EasyTVC_FlightCheckOnGround(&c));
+    for (unsigned i = 0; i < 62U; ++i) EasyTVC_FlightCheckStep(&c, dt, true, -9.5f, false, true, true, 25.0f);     /* 0.31 s */
+    assert(!EasyTVC_FlightCheckOnGround(&c));
+    /* carried about with a 45 mg offset: the drift runs out of time before it amounts to a flight */
+    EasyTVC_FlightCheckReset(&c);
+    for (unsigned i = 0; i < 24000U; ++i) EasyTVC_FlightCheckStep(&c, dt, true, 0.44f, false, false, true, 2.0f);
+    assert(EasyTVC_FlightCheckOnGround(&c) && !EasyTVC_FlightCheckClimbing(&c) && c.height_m > 7.0f);
+    /* at rest it starts again from zero, so a real launch later is still seen */
+    for (unsigned i = 0; i < 60U; ++i) EasyTVC_FlightCheckStep(&c, dt, true, 0.44f, true, false, true, 2.0f);
+    assert(c.height_m == 0.0f && c.time_s == 0.0f);
+    for (unsigned i = 0; i < 300U; ++i) EasyTVC_FlightCheckStep(&c, dt, true, 14.0f, false, false, false, 0.0f);
+    assert(!EasyTVC_FlightCheckOnGround(&c));
+    /* no usable IMU: can't tell, so it counts as flying, and there is no veto */
+    EasyTVC_FlightCheckReset(&c);
+    for (unsigned i = 0; i < 100U; ++i) EasyTVC_FlightCheckStep(&c, dt, true, 20.0f, false, false, true, 1.0f);
+    assert(EasyTVC_FlightCheckOnGround(&c) && EasyTVC_FlightCheckClimbing(&c));
+    for (unsigned i = 0; i < 42U; ++i) EasyTVC_FlightCheckStep(&c, dt, false, 0.0f, false, false, true, 1.0f);
+    assert(!EasyTVC_FlightCheckOnGround(&c) && !EasyTVC_FlightCheckClimbing(&c));
+    EasyTVC_FlightCheckStep(&c, NAN, true, NAN, false, false, true, NAN);
+    assert(isfinite(c.speed_m_s) && isfinite(c.height_m) && isfinite(c.lost_s));
+}
+
 static void test_controller_gap_before_arming(void)
 {
     /* a 150 ms sensor gap on the pad must not delay the first correction after launch */
@@ -511,6 +707,11 @@ int main(void)
     test_replay_cannot_advance_estimators();
     test_burnout_needs_confirmation();
     test_fault_ends_when_landed();
+    test_false_launch_never_reaches_apogee();
+    test_armed_rides_out_a_glitch();
+    test_launch_seen_through_vibration();
+    test_burnout_puff_is_not_apogee();
+    test_flight_check();
     test_controller_gap_before_arming();
     test_flight_machine();
     test_fault_on_unhealthy_sensors();

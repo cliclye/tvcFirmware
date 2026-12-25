@@ -2,6 +2,13 @@
 
 #include <math.h>
 
+/* Launch seen by the speed gained (flight_fsm.h). An F15 has this rocket at 2 m/s 0.2 s after it
+ * lifts off, still low on the rail. Vibration averages out in a speed. */
+#define LAUNCH_SPEED_M_S       2.0f    /* a quick pick-up by hand is 1-2 m/s */
+#define LAUNCH_SPEED_FADE_S    2.0f
+#define LAUNCH_SPEED_DEADBAND  1.0f    /* m/s^2: a resting sensor's offset adds nothing (arming allows 0.08 g) */
+#define LAUNCH_SPEED_MAX_ACCEL 40.0f   /* m/s^2, per sample: one hard knock can't add much */
+
 static float vector_norm(const float value[3])
 {
     return sqrtf(value[0] * value[0] + value[1] * value[1] + value[2] * value[2]);
@@ -17,12 +24,15 @@ void EasyTVC_AppInit(EasyTVCApp *app, uint32_t now_ms)
         .minimum_apogee_ms = 800U,
         .failsafe_apogee_ms = 8000U,
         .main_deploy_altitude_m = 200.0f,
-        .landed_speed_m_s = 1.0f,
+        .landed_speed_m_s = 4.0f,         /* the estimate reads +-1.2 m/s RMS on the bench: 1 m/s for 2 s
+                                           * straight almost never happened. Under the chute: ~6.5 */
         .landed_confirm_ms = 2000U,       /* TVC stays on until this: be sure it's on the ground */
         .landed_max_altitude_m = 30.0f,
         .sensor_fault_ms = EASYTVC_CONTROL_HOLD_MS,   /* same grace as the controller's hold */
         .tvc_enable_delay_ms = 80U,
         .burnout_confirm_ms = 100U,       /* one noisy low sample mid-burn is not burnout */
+        .launch_speed_m_s = LAUNCH_SPEED_M_S,
+        .ground_clock_ms = 2500U,         /* a real flight is 10 m up well before this */
     };
     app->flight_config = flight_config;
     app->pyro_config.pulse_ms = 500U;
@@ -37,6 +47,13 @@ void EasyTVC_AppInit(EasyTVCApp *app, uint32_t now_ms)
     app->missed_s = 0.0f;
     app->last_sample_ms = now_ms;
     app->sample_seen = false;
+    app->gained_speed_m_s = 0.0f;
+    EasyTVC_FlightCheckReset(&app->check);
+}
+
+bool EasyTVC_AppOnGround(const EasyTVCApp *app)
+{
+    return app->flight.launched && EasyTVC_FlightCheckOnGround(&app->check);
 }
 
 bool EasyTVC_AppApplySettings(EasyTVCApp *app, const EasyTVCSettings *settings, bool physical_arm)
@@ -72,9 +89,11 @@ EasyTVCAppOutput EasyTVC_AppStep(EasyTVCApp *app, const EasyTVCAppInput *input)
         app->last_sample_ms = sample_ms;
         app->sample_seen = true;
     }
+    float climb_accel = 0.0f;             /* along world vertical, gravity taken out */
+    float check_dt_s = input->dt_s;
     if (healthy && !repeated) {
         /* after a gap, this sample's rate stands in for the time that was skipped (50 ms at most) */
-        const float dt_s = fminf(input->dt_s + app->missed_s, 0.05f);
+        const float dt_s = check_dt_s = fminf(input->dt_s + app->missed_s, 0.05f);
         app->missed_s = 0.0f;
         EasyTVC_AttitudeUpdate(&app->attitude, input->gyro_rad_s, input->accel_m_s2,
             input->accel_is_gravity_reference && app->flight.state <= EASYTVC_FLIGHT_ARMED &&
@@ -85,21 +104,42 @@ EasyTVCAppOutput EasyTVC_AppStep(EasyTVCApp *app, const EasyTVCAppInput *input)
             2.0f * (q.x * q.z - q.w * q.y) * input->accel_m_s2[0] +
             2.0f * (q.w * q.x + q.y * q.z) * input->accel_m_s2[1] +
             (q.w*q.w - q.x*q.x - q.y*q.y + q.z*q.z) * input->accel_m_s2[2];
+        climb_accel = vertical_accel - gravity;
         EasyTVC_NavUpdate(&app->nav, input->baro_altitude_m, !input->baro_stale,
-                         vertical_accel - gravity, dt_s);
+                         climb_accel, dt_s);
     } else if (isfinite(input->dt_s) && input->dt_s > 0.0f) {
         app->missed_s = fminf(app->missed_s + input->dt_s, 0.05f);
     }
 
+    const float accel_g = healthy ? vector_norm(input->accel_m_s2) / gravity : 0.0f;
+    const float rotation_rad_s = healthy ? vector_norm(input->gyro_rad_s) : 0.0f;
+    if (app->flight.launched) {
+        EasyTVC_FlightCheckStep(&app->check, check_dt_s, healthy && !repeated, climb_accel,
+                                EasyTVC_FlightStill(accel_g, rotation_rad_s), accel_g < 0.5f,
+                                !input->baro_stale, app->nav.altitude_m);
+    } else {
+        EasyTVC_FlightCheckReset(&app->check);
+    }
+    if (app->flight.state != EASYTVC_FLIGHT_ARMED) {
+        app->gained_speed_m_s = 0.0f;
+    } else if (healthy && !repeated) {
+        const float gain = fabsf(climb_accel) < LAUNCH_SPEED_DEADBAND ? 0.0f
+            : fmaxf(-LAUNCH_SPEED_MAX_ACCEL, fminf(LAUNCH_SPEED_MAX_ACCEL, climb_accel));
+        app->gained_speed_m_s += (gain - app->gained_speed_m_s / LAUNCH_SPEED_FADE_S) * check_dt_s;
+    }
+
     const EasyTVCFlightInput flight_input = {
+        .gained_speed_m_s = app->gained_speed_m_s,
+        .on_ground = EasyTVC_AppOnGround(app),
+        .still_climbing = app->flight.launched && EasyTVC_FlightCheckClimbing(&app->check),
         .sample_repeated = repeated,
         .baro_stale = input->baro_stale,
-        .rotation_rate_rad_s = healthy ? vector_norm(input->gyro_rad_s) : 0.0f,
+        .rotation_rate_rad_s = rotation_rad_s,
         .now_ms = input->now_ms,
         .sensors_healthy = healthy,
         .physical_arm_qualified = input->physical_arm_qualified,
         .software_arm_request = input->software_arm_request,
-        .acceleration_magnitude_g = healthy ? vector_norm(input->accel_m_s2) / gravity : 0.0f,
+        .acceleration_magnitude_g = accel_g,
         .axial_acceleration_g = healthy ? input->accel_m_s2[2] / gravity : 0.0f,
         .altitude_m = app->nav.altitude_m,
         .vertical_speed_m_s = app->nav.vertical_speed_m_s,

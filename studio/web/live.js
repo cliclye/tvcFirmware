@@ -377,19 +377,23 @@ function ltRenderReadouts(s) {
     !y ? ltReadout("Battery", "—") : v == null ? ltReadout("Battery", `${y.batt_pin_v.toFixed(2)} V`, "at the pin · set the divider to see %")
       : ltReadout("Battery", `${ltBatteryPercent(v)}%`, `${v.toFixed(2)} V${v < BATT_WARN_V ? ` · LOW, under ${BATT_WARN_V.toFixed(1)} V` : " · 2S LiPo"}`,
           v < BATT_WARN_V ? "bad" : ltBatteryPercent(v) < 30 ? "warn" : ""),
-    ltReadout("Pyro", pyro, !plan.charge ? "continuity (raw)" : plan.locked ? `charge on P${plan.charge} · outputs locked` : `charge on P${plan.charge} · LIVE`,
-      plan.charge && !plan.locked ? "warn" : ""));
+    ltReadout("Pyro", pyro, !plan.charge ? "continuity (raw)" : `charge on P${plan.charge} · ${plan.lock === "locked" ? "outputs locked" : plan.lock === "live" ? "LIVE" : "lock not read: treat as LIVE"}`,
+      plan.charge && plan.lock !== "locked" ? "warn" : ""));
 }
 
 /* ---- mission clock: T− (a countdown on this Mac only), T+ from the board, parachute and apogee ---- */
 function ltRecoveryPlan() {
   /* the board's compiled-in settings when read on the pad, else the saved Rocket setup */
   const c = LT.boardCfg && LT.boardCfg.PYRO_CHUTE_CHANNEL !== undefined ? LT.boardCfg : cfg, fromBoard = c === LT.boardCfg;
-  if (!c) return {servo: 0, charge: 0, backup_s: null, delay_s: 0, locked: true, fromBoard};
+  /* the lock is a fact about the image on the board. With a board connected only its own word counts:
+   * the file on this Mac may not be what is installed */
+  const onBoard = boardPyro(), connected = !!(liveStatus && liveStatus.connected);
+  const lock = onBoard === null ? (connected ? "unknown" : pyroCompiledIn ? "live" : "locked") : onBoard ? "live" : "locked";
+  if (!c) return {servo: 0, charge: 0, backup_s: null, delay_s: 0, lock, fromBoard};
   const charge = c.PYRO_CHUTE_CHANNEL || 0, servo = c.CHUTE_CHANNEL || 0;
   return {servo, charge, backup_s: (charge && !servo ? (c.PYRO_BACKUP_MS || c.CHUTE_BACKUP_MS) : c.CHUTE_BACKUP_MS) / 1000,
           delay_s: (c.PYRO_CHUTE_DELAY_MS || 0) / 1000, alt_m: c.PYRO_DEPLOY_ALT_M || 0,
-          locked: fromBoard ? !c.PYRO_OUTPUTS_COMPILED_IN : !pyroCompiledIn, fromBoard};
+          lock, fromBoard};
 }
 const clockText = (sign, secs) => {
   const a = Math.abs(secs), m = Math.floor(a / 60), sec = a - m * 60;
@@ -423,13 +427,13 @@ function ltRenderClock(s) {
   /* parachute */
   const plan = ltRecoveryPlan();
   const how = !plan.servo && !plan.charge ? "motor ejection (nothing from the board)"
-    : [plan.servo ? `servo S${plan.servo}` : "", plan.charge ? `charge P${plan.charge}${plan.locked ? " (locked)" : ""}` : ""].filter(Boolean).join(" + ")
+    : [plan.servo ? `servo S${plan.servo}` : "", plan.charge ? `charge P${plan.charge}${{locked: " (locked)", live: "", unknown: " (lock not read)"}[plan.lock]}` : ""].filter(Boolean).join(" + ")
       + ` · ${plan.charge && plan.alt_m ? `${plan.alt_m.toFixed(0)} m on the way down` : "apogee"}${plan.charge && plan.delay_s ? ` + ${plan.delay_s.toFixed(1)} s` : ""}`
       + ` or T+${plan.backup_s != null ? plan.backup_s.toFixed(1) : "?"} s`;
-  if (plan.charge && !plan.servo && plan.locked) ltSetClock("chute-eta", "NONE (locked)", "No available onboard parachute output", "soon");
+  if (plan.charge && !plan.servo && plan.lock === "locked") ltSetClock("chute-eta", "NONE (locked)", "No available onboard parachute output", "soon");
   else if (!plan.servo && !plan.charge) ltSetClock("chute-eta", "—", how, "hold");
   else if (!launched || !t || t.deploy_eta_s == null) ltSetClock("chute-eta", plan.backup_s != null ? `≤ T+${plan.backup_s.toFixed(1)} s` : "—", how, "hold");
-  else if (t.deploy_eta_s <= 0) ltSetClock("chute-eta", plan.charge && plan.locked && !plan.servo ? "DUE · locked" : "DEPLOYED", how, "done");
+  else if (t.deploy_eta_s <= 0) ltSetClock("chute-eta", plan.charge && plan.lock === "locked" && !plan.servo ? "DUE · locked" : "SENT OUT", how, "done");
   else ltSetClock("chute-eta", `in ${t.deploy_eta_s.toFixed(1)} s`, how, t.deploy_eta_s < 2 ? "soon" : "go");
   /* apogee: from the board's own events, else predicted from the climb rate */
   const apogeeSeen = t && ["APOGEE", "DESCENT", "LANDED"].includes(t.state);
@@ -492,10 +496,10 @@ function ltRenderEvents(s) {
     const id = `${e.ms}:${e.text}`;
     if (LT.evSeen.has(id)) continue;
     LT.evSeen.add(id);
-    if (/FAULT|LOST|MISSING|RECOVERY|FAIL|ERROR/.test(e.text)) reportIssue(`evt:${id}`, "error", "Board event", `${e.text.replace(/_/g, " ")} (board time ${(e.ms / 1000).toFixed(2)} s)`);
+    if (/FAULT|LOST|MISSING|RECOVERY|FAIL|ERROR|FALSE_LAUNCH/.test(e.text)) reportIssue(`evt:${id}`, "error", "Board event", `${e.text.replace(/_/g, " ")} (board time ${(e.ms / 1000).toFixed(2)} s)`);
   }
   $("evt-count").textContent = String(events.length);
-  $("tlm-events").replaceChildren(...(events.length ? events.map(e => el("li", {class: /FAULT|LOST|MISSING|RECOVERY/.test(e.text) ? "bad" : ""},
+  $("tlm-events").replaceChildren(...(events.length ? events.map(e => el("li", {class: /FAULT|LOST|MISSING|RECOVERY|FALSE_LAUNCH/.test(e.text) ? "bad" : ""},
       el("time", {text: new Date(e.host * 1000).toLocaleTimeString()}), el("span", {class: "evt-board", text: `${(e.ms / 1000).toFixed(2)} s`}),
       el("strong", {text: e.text.replace(/_/g, " ")})))
     : [el("li", {}, el("span", {class: "help-inline", text: "No events yet."}))]));
@@ -508,14 +512,16 @@ function ltRenderPad(s) {
   $("pad-lock").className = `chip ${!s.connected ? "" : idle ? "good" : "bad"}`;
   for (const id of ["pad-status", "pad-config", "pad-download", "pad-beep", "bs-load-board", "bs-send", "bs-reset", "pt-start", "trim-board"])
     $(id).disabled = !idle || running;
-  $("pt-eject").disabled = !idle || running || !boardPyroLive();
-  $("pt-eject-note").textContent = !s.connected ? "" : !boardPyroLive() ? "Locked in this board's firmware: nothing would fire." : !idle ? "Only while idle." : "Outputs LIVE on this board.";
+  const pyro = boardPyro();                      /* true live, false locked, null: the board hasn't said yet */
+  $("pt-eject").disabled = !idle || running || !pyro;
+  $("pt-eject-note").textContent = !s.connected ? "" : pyro === null ? "Waiting for the board to report its pyro lock (Read config above)."
+    : !pyro ? "Locked in this board's firmware: nothing would fire." : !idle ? "Only while idle." : "Outputs LIVE on this board.";
   const noTrim = s.latest.sys?.errors?.no_trim;
   $("bs-chip").textContent = !s.connected ? "not connected" : !idle ? "locked · not IDLE" : noTrim ? "calibration unavailable" :
     LT.boardCfg?.RADIO_SETTINGS ? "board uses radio settings" : "board uses installed settings";
   $("bs-chip").className = `chip ${idle ? (noTrim ? "bad" : LT.boardCfg?.RADIO_SETTINGS ? "warn" : "good") : ""}`;
-  $("pt-chip").textContent = !s.connected ? "not connected" : !idle ? "locked · not IDLE" : boardPyroLive() ? "outputs LIVE" : "outputs locked";
-  $("pt-chip").className = `chip ${idle ? (boardPyroLive() ? "bad" : "good") : ""}`;
+  $("pt-chip").textContent = !s.connected ? "not connected" : !idle ? "locked · not IDLE" : pyro === null ? "pyro lock not read" : pyro ? "outputs LIVE" : "outputs locked";
+  $("pt-chip").className = `chip ${idle ? (pyro === null ? "warn" : pyro ? "bad" : "good") : ""}`;
   ltRenderGimbal(s, idle && !running && !s.latest.sys?.errors?.no_trim && !s.latest.tlm?.flags?.recovery);
   const resumable = dl && !running && !dl.done && dl.bytes > 0;
   $("pad-resume").hidden = !resumable; $("pad-resume").disabled = !idle;
@@ -551,6 +557,7 @@ action("pad-status", async () => {
 });
 action("pad-config", async () => {
   const r = await api("monitor/config", {});
+  LT.boardCfg = r.board; LT.cfgTried = true;
   const differ = r.rows.filter(x => !x.same);
   LT.padKey = "";
   const fmt = v => v == null ? "—" : typeof v === "number" ? String(Math.round(v * 1000) / 1000) : String(v);
@@ -747,8 +754,12 @@ action("trim-board", async () => {
 });
 
 /* ---- pyro channel ground test: a test load only, IDLE + not armed, one code one pulse ---- */
-/* what the connected board says about its own lock (CFG), else the source file */
-function boardPyroLive() { return LT.boardCfg && LT.boardCfg.PYRO_OUTPUTS_COMPILED_IN !== undefined ? !!LT.boardCfg.PYRO_OUTPUTS_COMPILED_IN : pyroCompiledIn; }
+/* What the connected board says about its own lock (CFG): true = live, false = locked, null = it hasn't
+ * said. Never filled in from the source file on this Mac, which may not be what is installed. */
+function boardPyro() {
+  const v = LT.boardCfg ? LT.boardCfg.PYRO_OUTPUTS_COMPILED_IN : null;
+  return v === undefined || v === null ? null : !!v;
+}
 action("pt-start", async () => {
   const channel = Number($("pt-channel").value), ms = Number($("pt-ms").value);
   const load = el("input", {type: "checkbox"}), away = el("input", {type: "checkbox"});
@@ -756,7 +767,10 @@ action("pt-start", async () => {
       el("p", {text: `The board will switch P${channel} on for ${ms} ms. Only do this with a test load on the terminal.`}),
       el("label", {class: "check"}, load, " Only a test load (LED + resistor, or a bulb) is on the terminal: no igniter, no e-match, no charge."),
       el("label", {class: "check"}, away, " The rocket has no motor in it and nobody is in front of it."),
-      el("p", {class: boardPyroLive() ? "warn-text" : "help", text: boardPyroLive() ? "Pyro outputs are LIVE in the firmware on this board: the pin really switches on." : "Pyro outputs are locked in the firmware on this board: the test runs, but the pin stays off."})], "Arm test")) return;
+      el("p", {class: boardPyro() === false ? "help" : "warn-text", text: boardPyro() === false
+        ? "Pyro outputs are locked in the firmware on this board: the test runs, but the pin stays off."
+        : boardPyro() ? "Pyro outputs are LIVE in the firmware on this board: the pin really switches on."
+        : "The board hasn't reported its pyro lock. Treat the outputs as LIVE: the pin may really switch on."})], "Arm test")) return;
   if (!load.checked || !away.checked) throw new Error("Tick both boxes to run the test.");
   const armed = await api("monitor/pyro/arm", {channel});
   const cont = armed.continuity.map((c, i) => `P${i + 1} ${c ? "●" : "○"}`).join("  ");
@@ -778,7 +792,8 @@ action("pt-eject", async () => {
   const c = LT.boardCfg || cfg || {}, channel = Number(c.PYRO_CHUTE_CHANNEL) || 0;
   const ms = Math.max(20, Math.min(1000, Number(c.PYRO_FIRE_MS) || 1000));
   if (!channel) throw new Error("No parachute charge is set on a pyro terminal (Rocket setup → Board outputs).");
-  if (!boardPyroLive()) throw new Error("The pyro outputs are locked in the firmware on this board, so nothing would fire. Unlock them in Rocket setup → Recovery, then install on board.");
+  if (boardPyro() === null) throw new Error("The board hasn't reported its pyro lock yet. Press Read config, then try again.");
+  if (!boardPyro()) throw new Error("The pyro outputs are locked in the firmware on this board, so nothing would fire. Unlock them in Rocket setup → Recovery, then install on board.");
   const y = liveStatus && liveStatus.latest && liveStatus.latest.sys;
   const motor = el("input", {type: "checkbox"}), clear = el("input", {type: "checkbox"}), held = el("input", {type: "checkbox"});
   if (!await confirmModal(`Fire the parachute charge on P${channel}?`, [
