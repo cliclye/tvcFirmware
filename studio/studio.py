@@ -170,6 +170,7 @@ class NativeController:
         self.lib.EasyTVC_Sim3DSetCurve.argtypes = [ctypes.POINTER(ctypes.c_float), ctypes.POINTER(ctypes.c_float), ctypes.c_uint]
         self.lib.EasyTVC_Sim3DSetCurve.restype = ctypes.c_int
         self.sim_lock = threading.Lock()   # the C engine keeps one batch and one live instance
+        self.live_context = None
 
     def _set_curve(self, curve):
         """Caller holds sim_lock. The C engine keeps the curve for the runs that follow."""
@@ -180,22 +181,27 @@ class NativeController:
         if self.lib.EasyTVC_Sim3DSetCurve(times, force, len(curve)) != 0:
             raise ValueError("The thrust curve was rejected.")
 
-    def sim3d_begin(self, params, curve=None):
+    def sim3d_begin(self, params, curve=None, *, context):
         p = (ctypes.c_float * len(params))(*params)
         with self.sim_lock:
+            self.live_context = None
             self._set_curve(curve)
             if self.lib.EasyTVC_Sim3DBegin(p, len(params)) != 0:
                 raise ValueError("The simulator rejected these settings (check servo limits and vehicle numbers).")
+            self.live_context = context
 
     def sim3d_advance(self, seconds):
         columns, max_rows = len(launch.SIM3D_COLUMNS), 200
         out = (ctypes.c_float * (columns * max_rows))()
         summary = (ctypes.c_float * len(launch.SIM3D_SUMMARY))()
         with self.sim_lock:
+            context = self.live_context
+            if context is None:
+                raise ValueError("No live simulation is running.")
             n = self.lib.EasyTVC_Sim3DAdvance(seconds, out, max_rows, summary, len(launch.SIM3D_SUMMARY))
         if n < 0:
             raise ValueError("No live flight is running.")
-        return [[round(float(out[i * columns + j]), 5) for j in range(columns)] for i in range(n)], [float(v) for v in summary]
+        return [[round(float(out[i * columns + j]), 5) for j in range(columns)] for i in range(n)], [float(v) for v in summary], context
 
     def sim3d_inject(self, kind, a, b):
         with self.sim_lock:
@@ -466,9 +472,11 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/sim3d/defaults":
             return {"sim": launch.sim_defaults()}
         if path == "/api/sim3d/run":
-            return launch.run_sim3d(server.native, data.get("config"), data.get("vehicle"), data.get("sim"))
+            return launch.run_sim3d(server.native, data.get("config"), data.get("vehicle"), data.get("sim"),
+                                    project=server.project)
         if path == "/api/sim3d/live/start":
-            return launch.live_start(server.native, data.get("config"), data.get("vehicle"), data.get("sim"))
+            return launch.live_start(server.native, data.get("config"), data.get("vehicle"), data.get("sim"),
+                                     project=server.project)
         if path == "/api/sim3d/live/step":
             return launch.live_step(server.native, data.get("config"), data.get("seconds"), data.get("manual"))
         if path == "/api/motor/parse-eng":
@@ -495,7 +503,8 @@ class Handler(BaseHTTPRequestHandler):
                 job.cancel()
             return {"ok": True}
         if path == "/api/sim3d/batch":
-            return launch.run_sim3d_batch(server.native, data.get("config"), data.get("vehicle"), data.get("sim"), data.get("count", 40))
+            return launch.run_sim3d_batch(server.native, data.get("config"), data.get("vehicle"), data.get("sim"),
+                                          data.get("count", 40), project=server.project)
         if path == "/api/rocket/pyro-outputs":
             live = data.get("live")
             if not isinstance(live, bool):
@@ -558,8 +567,19 @@ class Handler(BaseHTTPRequestHandler):
             values = data.get("values")
             if not isinstance(values, dict):
                 raise ValueError("Send the settings as name: value.")
-            clean = launch.validate_config({**launch.read_config(server.project), **{k: values[k] for k in values
-                                            if k in dict(groundlink.TUNABLE_FIELDS)}})   # same ranges as Rocket setup
+            base = launch.validate_config(launch.read_config(self.project()))
+            fields = {k: values[k] for k, _ in groundlink.TUNABLE_FIELDS if k in values}
+            if len(fields) != len(groundlink.TUNABLE_FIELDS):
+                raise ValueError("Read the complete board settings before saving. Missing values could reset the trim.")
+            # The board stores absolute centres and shifts both endpoints by
+            # the same delta. Check those effective limits before sending.
+            for axis in ("A", "B"):
+                lo, mid, hi = (f"SERVO_{axis}_{k}_US" for k in ("MIN", "CENTER", "MAX"))
+                if mid in fields:
+                    centre = integer(fields[mid], base[lo] + 25, base[hi] - 25, mid)
+                    shift = centre - base[mid]
+                    fields[lo], fields[hi] = base[lo] + shift, base[hi] + shift
+            clean = launch.validate_config({**base, **fields})
             try:
                 return {"board": server.monitor.send_settings({k: clean[k] for k, _ in groundlink.TUNABLE_FIELDS})}
             except TimeoutError as error:

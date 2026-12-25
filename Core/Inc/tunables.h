@@ -10,11 +10,9 @@
  * endpoints, nose axis) is not here: a wrong value there could drive the gimbal into its stops, so
  * it changes only by building and installing over USB-C.
  *
- * Which values are used:
- * - Installing firmware: the values compiled from vehicle_config.h.
- * - After settings are sent over the link: those, until the next install. Each stored record
- *   carries a CRC of the compiled values it was made against; a new install (different compiled
- *   values) ignores it, so what you install is always what runs.
+ * The compiled values are the baseline. Flight and bench TVC outputs require a valid SD
+ * record matching the CRC of the compiled tunables. Reinstalling identical tunables can
+ * preserve a record. A changed baseline or a reset can leave TVC inhibited.
  *
  * On the card: two copies (sectors EASYTVC_TUNABLES_SECTOR and +1), alternately written, each with
  * a sequence number and CRC-32, so a power cut mid-write leaves the other copy intact.

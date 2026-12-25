@@ -38,9 +38,9 @@ STALE_S = 1.0
 HISTORY = 900          # TLM rows kept (>= 30 s at 20 Hz, 90 s at 10 Hz)
 
 TLM_FLAGS = ("imu_ok", "baro_ok", "gyro_cal", "accel_sat", "gyro_sat", "tvc", "ctrl_fault", "chute", "armed", "recovery",
-             "servo_test", "arm_req", "arm_ovr")
+             "servo_test", "arm_req", "arm_ovr", "preflight_ok")
 SYS_ERRORS = ("imu_fail", "baro_stale", "sd_missing", "config_bad", "recovery", "fault", "sd_errors", "sd_full",
-              "link_drops", "late_ticks")
+              "link_drops", "late_ticks", "no_recovery", "no_trim")
 SENSOR_CHECKS = ("accel_id", "gyro_id", "baro_id", "accel_1g", "gyro_still", "imu_alive", "imu_rate", "pressure",
                  "baro_temp", "humidity", "baro_rate", "accel_temp", "sd", "supply")   # bit order of sensor_test.h
 # CFG reply order (main.c link_handle) -> vehicle_config.h names; "m" = sent in thousandths
@@ -426,7 +426,10 @@ class Recorder:
             self.last_flush = now
 
     def close(self):
-        self.file.close()
+        try:
+            self.file.close()
+        except OSError:
+            pass                   # the last lines could not be written (disk full)
         if self.lines == 0:
             try:
                 self.path.unlink()
@@ -519,13 +522,13 @@ class Monitor:
         last_ping = 0.0
         while not stop.is_set():
             now = time.monotonic()
-            if now - last_ping >= 1.0:
-                last_ping = now
-                self._send_request("PING", "-", track=True)
             try:
+                if now - last_ping >= 1.0:
+                    last_ping = now
+                    self._send_request("PING", "-", track=True)
                 chunk = transport.read(0.1)
-            except (OSError, ValueError):
-                self.disconnect()
+            except (OSError, ValueError):      # unplugged: writing can notice it before reading does
+                self._link_lost(transport)
                 return
             if not chunk:
                 continue
@@ -537,13 +540,25 @@ class Monitor:
                 pending = bytearray(rest)
                 self._line(raw + b"\n", time.monotonic())
 
+    def _link_lost(self, transport):
+        """This transport failed. Only close the link if it is still the current one."""
+        with self.lock:
+            current = self.transport is transport
+        if current:
+            self.disconnect()
+
     def _line(self, raw: bytes, now: float):
         text = raw.decode("ascii", "replace").strip()
         if not text:
             return
         with self.lock:
             if self.recorder is not None:
-                self.recorder.write(text, now)
+                try:
+                    self.recorder.write(text, now)
+                except OSError as error:       # disk full, say: lose the recording, never the live link
+                    recorder, self.recorder = self.recorder, None
+                    recorder.close()
+                    self.lines.append(f"Recording stopped: {error}")
             self.lines.append(text)
             frame = decode_frame(raw)
             if raw.startswith(b"E1 ") and frame is None:
@@ -638,6 +653,17 @@ class Monitor:
                 raise ValueError("Blocked: the board isn't reporting IDLE on the pad (or no recent telemetry). "
                                  "Only telemetry is allowed in flight.")
         for _ in range(retries + 1):
+            if command in ("ARM", "ARMOVR"):
+                # Older boards cannot attest to the interlock. Check every
+                # attempt, including a retry after a lost response.
+                with self.lock:
+                    tlm = self.latest.get("tlm")
+                    stamp = self.updated.get("tlm")
+                    errors = (self.latest.get("sys") or {}).get("errors", {})
+                    if (not self.board_idle() or not tlm or stamp is None or time.monotonic() - stamp > 2.5
+                            or errors.get("no_recovery") or errors.get("no_trim")
+                            or not tlm.get("flags", {}).get("preflight_ok")):
+                        raise ValueError("Blocked. Fresh board telemetry must confirm the preflight checks.")
             sent = self._send_request(command, payload)
             if sent is None:
                 raise ValueError("Connect to the board first.")

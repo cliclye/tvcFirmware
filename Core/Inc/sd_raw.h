@@ -29,7 +29,9 @@ SD_Result SD_Raw_ReadSector(SD_Card *sd, uint32_t sector, uint8_t *buffer);
 SD_Result SD_Raw_WriteSector(SD_Card *sd, uint32_t sector, const uint8_t *buffer);
 
 /* Non-blocking write. Start clocks the 512 bytes out (~0.5 ms) and returns; the card then spends
- * milliseconds programming flash. Poll SD_Raw_WritePoll() until it stops returning SD_BUSY.
+ * milliseconds programming flash. If the card is still busy with something else Start returns SD_BUSY
+ * at once, having written nothing: try again later. SD_TIMEOUT: the same, but it has been busy for
+ * 500 ms (reported again every further 500 ms). Poll SD_Raw_WritePoll() until it stops returning SD_BUSY.
  * No other SD access is allowed while a write is pending. */
 SD_Result SD_Raw_WriteStart(SD_Card *sd, uint32_t sector, const uint8_t *buffer);
 SD_Result SD_Raw_WritePoll(SD_Card *sd);

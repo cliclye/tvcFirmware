@@ -32,7 +32,7 @@
  *   4. Keeps reading and logging: IMU 400 Hz, barometer 50 Hz, ADC 10 Hz, status 1 Hz. Blue blinks
  *      while the SD card is recording. One power-up = one SD session (~9 minutes of space).
  *
- * Servos are held at 1500 us and never move. Nothing arms.
+ * No servo pulses are sent. Nothing arms.
  * Serial (TX2, 115200): "T,..." at 10 Hz with scaled values, "Q,..." at 1 Hz with check results.
  */
 
@@ -232,7 +232,7 @@ int main(void)
     EasyTVC_SPI3_Init();
     EasyTVC_I2C1_Init();
     EasyTVC_I2C2_Init();
-    EasyTVC_PWM_Init();                 /* every servo channel held at 1500 us */
+    EasyTVC_PWM_Init();                 /* keep the channels inactive */
     EasyTVC_USART2_Init();
     EasyTVC_LinkInit(&ground_link, link_write, link_handle, 0);
     EasyTVC_UART4_Init();

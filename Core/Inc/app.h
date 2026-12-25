@@ -59,6 +59,9 @@ typedef struct {
     /* Time not yet integrated into the attitude because the samples were unusable (IMU dropout):
      * added to the next good sample's step, so a gap doesn't lose the rotation that happened in it. */
     float missed_s;
+    /* Last fresh IMU timestamp. Replays cannot move this watermark backwards. */
+    uint32_t last_sample_ms;
+    bool sample_seen;
 } EasyTVCApp;
 
 void EasyTVC_AppInit(EasyTVCApp *app, uint32_t now_ms);

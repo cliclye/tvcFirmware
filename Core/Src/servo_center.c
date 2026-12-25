@@ -37,7 +37,7 @@ int main(void)
         EasyTVC_GPIO_HaltClockFault();
     }
     EasyTVC_GPIO_Init();
-    EasyTVC_PWM_Init();       /* every channel starts at 1500 us */
+    EasyTVC_PWM_Init();
     hold_centre();
 
     for (uint8_t led = 3; led-- > 0;) {                   /* red, green, blue: the LEDs work */

@@ -34,7 +34,8 @@ static bool trim_fits(const EasyTVCServoSettings *servo, int32_t trim_us)
 {
     /* the centre stays at least 50 us inside each endpoint, so the servo keeps travel both ways */
     const int32_t c = (int32_t)servo->center_us + trim_us;
-    return c >= (int32_t)servo->minimum_us + 50 && c <= (int32_t)servo->maximum_us - 50;
+    return c >= (int32_t)servo->minimum_us + 50 && c <= (int32_t)servo->maximum_us - 50 &&
+           (int32_t)servo->minimum_us + trim_us >= 1000 && (int32_t)servo->maximum_us + trim_us <= 2000;
 }
 
 bool EasyTVC_ServoTestCommand(EasyTVCServoTest *test, const EasyTVCSettings *settings, EasyTVCFlightState state,

@@ -12,12 +12,11 @@
  *
  * - Only the two TVC servos. The parachute servo is never touched.
  * - Only while the flight state is IDLE (the link refuses these commands in any other state as
- *   well). On any other state the test ends and the trim is cleared, so what flies is always the
- *   compiled-in calibration.
+ *   well). A test or preview blocks arming. Saving or resetting settings ends the preview.
  * - Hold-to-move: a position lasts EASYTVC_SERVO_TEST_HOLD_MS after the last SERVO command, then
  *   the gimbal returns to centre. A lost link can only end a test, never start or extend one.
  * - Trim is RAM-only, limited to +/-EASYTVC_SERVO_TEST_MAX_TRIM_US, and must keep the centre
- *   inside the servo's endpoints. Make it permanent in Rocket setup and reinstall over USB-C.
+ *   inside the servo's endpoints. Only a verified settings record is persistent.
  */
 
 #define EASYTVC_SERVO_TEST_HOLD_MS      1000U

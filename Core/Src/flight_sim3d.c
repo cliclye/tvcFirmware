@@ -567,14 +567,21 @@ static void sim_step(Sim *s, float *rows, unsigned max_rows, unsigned *row_count
             s->launch_ms = now_ms;
             s->summary[SIM3D_SUM_LAUNCH_T] = t - p[SIM3D_IGNITION_S];
         }
+        /* Judged while the motor really burns, not only while the firmware says BOOST: an early
+         * COAST under thrust must not hide the end of the burn from the metrics. */
+        const bool powered = out.flight.state == EASYTVC_FLIGHT_BOOST || (s->launched && s->thrust > 0.0f);
         /* "lost it": data gone, or past the tilt limit under thrust (in coast the rocket arcs over
          * near apogee and under the chute it hangs sideways: both normal) */
-        if (out.control.fault || (out.control.over_tilt && out.flight.state == EASYTVC_FLIGHT_BOOST))
+        if (out.control.fault || (out.control.over_tilt && powered))
             s->summary[SIM3D_SUM_TVC_FAULT] = 1.0f;
         if (out.control.enabled) {
             if (s->summary[SIM3D_SUM_TVC_ON_T] < 0) s->summary[SIM3D_SUM_TVC_ON_T] = t - p[SIM3D_IGNITION_S];
-            ++s->tvc_ticks;
-            if (fabsf(out.control.command[0]) > 0.98f || fabsf(out.control.command[1]) > 0.98f) ++s->saturated_ticks;
+            /* full travel counted during the burn only: after burnout there is no thrust to aim,
+             * so a pinned gimbal then means nothing */
+            if (powered) {
+                ++s->tvc_ticks;
+                if (fabsf(out.control.command[0]) > 0.98f || fabsf(out.control.command[1]) > 0.98f) ++s->saturated_ticks;
+            }
         }
         /* recovery exactly as main.c does it: the release servo, and the ejection charge through
          * the firmware's own logic. A charge behind locked pyro outputs deploys nothing. */
@@ -585,8 +592,7 @@ static void sim_step(Sim *s, float *rows, unsigned max_rows, unsigned *row_count
             const EasyTVCChargeConfig charge_config = {
                 .channel = (uint8_t)p[SIM3D_PYRO_CHANNEL], .delay_ms = (uint32_t)p[SIM3D_PYRO_DELAY_MS],
                 .backup_ms = (uint32_t)p[SIM3D_PYRO_BACKUP_MS], .fire_ms = 1000U, .deploy_alt_m = p[SIM3D_PYRO_ALT_M]};
-            const bool reached_apogee = out.flight.drogue_deploy_requested ||
-                (out.flight.state >= EASYTVC_FLIGHT_APOGEE && out.flight.state <= EASYTVC_FLIGHT_LANDED);
+            const bool reached_apogee = s->app.flight.drogue_requested;
             const bool was_fired = s->charge.fired;
             (void)EasyTVC_ChargeStep(&s->charge, &charge_config, s->launched, s->launch_ms, reached_apogee,
                                      s->app.nav.altitude_m, true, now_ms);
@@ -614,7 +620,7 @@ static void sim_step(Sim *s, float *rows, unsigned max_rows, unsigned *row_count
         EasyTVC_ControllerTilt(&s->app.attitude.orientation, est);
         const EasyTVCQuaternion tq = {q.w, q.x, q.y, q.z};
         EasyTVC_ControllerTilt(&tq, truth);
-        if (out.flight.state == EASYTVC_FLIGHT_BOOST) {
+        if (powered) {
             s->summary[SIM3D_SUM_MAX_BOOST_TILT] = fmaxf(s->summary[SIM3D_SUM_MAX_BOOST_TILT], tilt_now);
             s->summary[SIM3D_SUM_MAX_ROLL_DPS] = fmaxf(s->summary[SIM3D_SUM_MAX_ROLL_DPS], fabsf(s->w[2]) / DEG);
             s->summary[SIM3D_SUM_EST_ERROR_DEG] = fmaxf(s->summary[SIM3D_SUM_EST_ERROR_DEG],

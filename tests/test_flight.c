@@ -223,6 +223,13 @@ static void test_imu_dropout_in_boost(void)
             assert(v.out.control.enabled && v.out.flight.tvc_enabled);
             for (uint32_t end = t + 50; t < end; t += DT_MS) vehicle_step(&v, t, a, g, 0.0f);
             assert(v.out.control.enabled && !v.out.control.fault && v.out.control.command[0] != 0.0f);
+            /* Reproduce a stuck, but apparently fresh, pressure reading.
+             * The former FAULT check reported LANDED after two seconds. */
+            for (uint32_t end = t + 2500; t < end; t += DT_MS) {
+                vehicle_step(&v, t, a, g, 0.0f);
+                assert(v.out.flight.state == EASYTVC_FLIGHT_FAULT && v.out.control.enabled);
+                assert(!v.chute_open && !v.app.flight.drogue_requested);
+            }
         }
     }
     printf("flight: IMU dropouts in boost (15 ms, 150 ms) never switched TVC off\n");

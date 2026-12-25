@@ -10,7 +10,6 @@
 #define PWM_PERIOD_US       (1000000U / EASYTVC_SERVO_RATE_HZ)
 #define PWM_MAX_PULSE_US    2000U
 #define PWM_MIN_PULSE_US    1000U
-#define PWM_CENTER_US       1500U
 
 /* TIM3/TIM4 sit on APB1, which is divided by 4, so their kernel clock is 2 x 42 = 84 MHz. */
 #define TIMER_PRESCALER     ((STM32_TIM_APB1_HZ / 1000000UL) - 1UL)   /* 1 MHz tick */
@@ -29,13 +28,15 @@ static void pwm_timer_init(STM32_TIM_TypeDef *tim)
     /* The OCxM macros already carry their bit position; do not shift them again. */
     tim->CCMR1 = 0;
     tim->CCMR2 = STM32_TIM_CCMR2_OC3M_PWM1 | STM32_TIM_CCMR2_OC4M_PWM1 | CCMR2_OC3PE | CCMR2_OC4PE;
-    tim->CCER = STM32_TIM_CCER_CC3E | STM32_TIM_CCER_CC4E;
-
-    tim->CCR[2] = PWM_CENTER_US;
-    tim->CCR[3] = PWM_CENTER_US;
+    /* PWM1 with CCR=0 is inactive for the entire frame. Load that value
+     * before connecting either output, including on a watchdog restart. */
+    tim->CCER = 0;
+    tim->CCR[2] = 0U;
+    tim->CCR[3] = 0U;
 
     tim->CR1 = STM32_TIM_CR1_ARPE;
     tim->EGR = TIM_EGR_UG;          /* load the preloaded ARR/CCR before the counter starts */
+    tim->CCER = STM32_TIM_CCER_CC3E | STM32_TIM_CCER_CC4E;
     tim->CR1 |= STM32_TIM_CR1_CEN;
 }
 
@@ -53,7 +54,7 @@ void EasyTVC_PWM_SetChannel(uint8_t channel, uint16_t pulse_us)
     STM32_TIM_TypeDef *tim;
     uint8_t ch;
 
-    if (pulse_us < PWM_MIN_PULSE_US) {
+    if (pulse_us != 0U && pulse_us < PWM_MIN_PULSE_US) {
         pulse_us = PWM_MIN_PULSE_US;
     }
     if (pulse_us > PWM_MAX_PULSE_US) {

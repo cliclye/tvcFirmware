@@ -131,10 +131,19 @@ void DataLogger_Poll(DataLogger *logger)
         logger->queue_head = (uint8_t)((logger->queue_head + 1U) % DATA_LOGGER_QUEUE_SECTORS);
         logger->queue_count--;
     }
-    while (logger->queue_count > 0U) {
-        if (SD_Raw_WriteStart(&sd_card, logger->queue_sector[logger->queue_head],
-                              logger->queue[logger->queue_head]) == SD_OK) {
+    /* One attempt per call, so a failing card costs the control loop at most one sector time. */
+    if (logger->queue_count > 0U) {
+        const SD_Result result = SD_Raw_WriteStart(&sd_card, logger->queue_sector[logger->queue_head],
+                                                   logger->queue[logger->queue_head]);
+        if (result == SD_OK) {
             logger->write_in_flight = true;
+            return;
+        }
+        if (result == SD_BUSY) {
+            return;   /* still programming: keep the sector and look again next tick */
+        }
+        if (result == SD_TIMEOUT) {
+            logger->write_errors++;   /* stuck: count it (this also blocks arming), keep the sector */
             return;
         }
         /* A sector the card refuses is skipped rather than retried forever. */

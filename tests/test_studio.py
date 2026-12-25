@@ -50,6 +50,19 @@ class FlightSim3DTests(unittest.TestCase):
         self.assertEqual(result["summary"]["tvc_fault"], 1)
         self.assertTrue(any(v["level"] == "bad" for v in result["verdict"]))
 
+    def test_off_centre_servo_rejected(self):
+        # copying only a trimmed centre into the setup would cut the travel to the short side
+        bad = dict(self.config, SERVO_A_MIN_US=1250, SERVO_A_CENTER_US=1305, SERVO_A_MAX_US=1750)
+        with self.assertRaisesRegex(ValueError, "midway"):
+            studio.launch.validate_config(bad)
+        good = dict(self.config, SERVO_A_MIN_US=1055, SERVO_A_CENTER_US=1305, SERVO_A_MAX_US=1555)
+        studio.launch.validate_config(good)
+
+    def test_f15_without_curve_gets_the_real_curve(self):
+        v = studio.launch.upgrade_vehicle(None)
+        v["motor"].pop("curve")
+        self.assertEqual(studio.launch.upgrade_vehicle(v)["motor"]["curve"], [list(p) for p in studio.launch.F15_CURVE])
+
     def test_bad_inputs_rejected(self):
         sim = studio.launch.sim_defaults(); sim["gust_m_s"] = 0; sim["wind_m_s"] = 5
         with self.assertRaises(ValueError):
@@ -116,7 +129,7 @@ class FlightSim3DTests(unittest.TestCase):
         """Release servo, a live charge (also at a deploy height), and a charge behind locked outputs."""
         launch, sim = studio.launch, studio.launch.sim_defaults()
         charge = {**self.config, "CHUTE_CHANNEL": 0, "PYRO_CHUTE_CHANNEL": 1, "PYRO_DEPLOY_ALT_M": 0.0}
-        with patch.object(launch, "pyro_live_in_firmware", lambda: False):
+        with patch.object(launch, "pyro_live_in_firmware", return_value=False):
             locked = launch.run_sim3d(self.native, charge, self.vehicle, sim)
             self.assertLess(locked["summary"]["chute_t"], 0)                 # nothing deploys ...
             self.assertGreater(locked["summary"]["charge_t"], 0)             # ... though the charge was due
@@ -131,6 +144,44 @@ class FlightSim3DTests(unittest.TestCase):
         # a motor with a measured curve always flies it, whatever the saved choice says
         at = launch.SIM3D_PARAMS.index("thrust_profile")
         self.assertEqual(launch.sim_params(self.servo_config, self.vehicle, {**sim, "thrust_profile": 1})[at], 2.0)
+
+    def test_ascent_without_modeled_recovery_never_counts_as_recovered(self):
+        launch = studio.launch
+        cfg = dict(self.config, CHUTE_CHANNEL=0, PYRO_CHUTE_CHANNEL=0)
+        inputs = dict(launch.sim_defaults(), pyro_unlocked=1)
+        batch = launch.run_sim3d_batch(self.native, cfg, self.vehicle, inputs, 5)
+        self.assertGreater(batch["ascent_ok"], 0)
+        self.assertFalse(batch["recovery"]["deploys"])
+        self.assertEqual(batch["success"], 0)
+        self.assertEqual(sum(batch["reasons"].values()), batch["count"])
+        self.assertTrue(all(r["why"] == "no parachute" for r in batch["runs"] if r["ascent"]))
+
+    def test_recovery_assumption_follows_the_run(self):
+        launch = studio.launch
+        cfg = dict(self.config, CHUTE_CHANNEL=0, PYRO_CHUTE_CHANNEL=1)
+        inputs = dict(launch.sim_defaults(), pyro_unlocked=1)
+        with patch.object(launch, "pyro_live_in_firmware", return_value=False) as source:
+            batch = launch.run_sim3d_batch(self.native, cfg, self.vehicle, inputs, 5, project=ROOT)
+            source.assert_called_once_with(ROOT)
+            self.assertTrue(batch["recovery"]["assumed_unlocked"])
+            initial = launch.live_start(self.native, cfg, self.vehicle, inputs)
+        # Changing the editor or running a separate simulation cannot rewrite this run's verdict.
+        with patch.object(launch, "pyro_live_in_firmware", return_value=False) as source:
+            other = launch.run_sim3d(self.native, cfg, self.vehicle, launch.sim_defaults())
+            self.assertFalse(other["recovery"]["deploys"])
+            for _ in range(100):
+                step = launch.live_step(self.native, self.servo_config, 1.0)
+                if step["done"]:
+                    break
+            self.assertTrue(step["done"])
+            self.assertEqual(source.call_count, 1)
+        self.assertEqual(initial["recovery"], batch["recovery"])
+        self.assertEqual(step["recovery"], initial["recovery"])
+        self.assertTrue(step["summary"]["under_chute"])
+        self.assertIn("Hypothetical recovery", step["verdict"][0]["text"])
+        self.assertFalse(any("No parachute" in v["text"] for v in step["verdict"]))
+        with self.assertRaisesRegex(ValueError, "simulated recovery"):
+            launch.run_sim3d(self.native, cfg, self.vehicle, dict(inputs, pyro_unlocked=0.5))
 
 
 class SensorTestImageTests(unittest.TestCase):
@@ -265,6 +316,69 @@ class GroundLinkTests(unittest.TestCase):
         import fake_link
         cls.g, cls.fake = groundlink, fake_link
         cls.native = studio.NativeController()
+
+    def test_board_interlocks_and_old_telemetry(self):
+        import time
+        mon = self.g.Monitor()
+        _, sys_status = self.g.parse_message("SYS", ",".join(["0"] * 22 + [str(3 << 10)]))
+        self.assertTrue(sys_status["errors"]["no_recovery"])
+        self.assertTrue(sys_status["errors"]["no_trim"])
+        # A current IDLE status by itself cannot vouch for an older board
+        # or for a preflight flag left over from an earlier connection.
+        mon.latest["sys"], mon.updated["sys"] = sys_status, time.monotonic()
+        with patch.object(mon, "_send_request") as send:
+            for flags, age, conflicting in ((0, 0, False), (1 << 13, 5, False), (1 << 13, 0, True)):
+                mon.latest["sys"] = sys_status if conflicting else {"state": "IDLE"}
+                _, tlm = self.g.parse_message("TLM", ",".join(["0"] * 22 + [str(flags)]))
+                self.assertEqual(tlm["flags"]["preflight_ok"], bool(flags))
+                mon.latest["tlm"], mon.updated["tlm"] = tlm, time.monotonic() - age
+                for override in (False, True):
+                    with self.assertRaisesRegex(ValueError, "preflight"):
+                        mon.arm(override)
+            send.assert_not_called()
+
+    def test_unplugged_adapter_and_full_disk_never_leave_a_dead_link(self):
+        import time as _t
+        g, board = self.g, self.fake.FakeBoard({}, b"")
+        class Transport:
+            kind, label = "serial", "test"
+            def __init__(self, gone=False):
+                self.gone = gone
+            def read(self, timeout):
+                _t.sleep(0.01)
+                return board.frame("EVT", "1,BOOT") if not self.gone else b""
+            def write(self, data):
+                if self.gone:
+                    raise OSError("Device not configured")
+            def close(self):
+                pass
+        died = []
+        with tempfile.TemporaryDirectory() as tmp, patch.object(threading, "excepthook", died.append):
+            # the adapter is pulled out: the first failure is the once-a-second PING write
+            mon = g.Monitor()
+            with patch.object(g, "open_transport", lambda kind, options: Transport(gone=True)):
+                mon.connect("udp")
+            mon.thread.join(2)
+            self.assertEqual((died, mon.status()["connected"]), ([], False))
+            # a reader that notices late must not take a newer connection down with it
+            with patch.object(g, "open_transport", lambda kind, options: Transport()):
+                mon.connect("udp")
+                mon._link_lost(Transport())
+                self.assertTrue(mon.status()["connected"])
+                mon.disconnect()
+            # the disk fills up: the recording stops, the live telemetry does not
+            mon = g.Monitor(lambda: Path(tmp))
+            with patch.object(g, "open_transport", lambda kind, options: Transport()), \
+                    patch.object(g.Recorder, "write", side_effect=OSError("No space left on device")):
+                mon.connect("udp")
+                _t.sleep(0.3)
+                status = mon.status()
+                self.assertTrue(status["connected"] and mon.thread.is_alive())
+                self.assertIsNone(status["recording"])
+                self.assertIn("Recording stopped", " ".join(status["lines"]))
+                self.assertGreater(status["link"]["frames"], 3)
+                mon.disconnect()
+            self.assertEqual(died, [])
 
     def test_settings_pyro_test_and_beep_over_the_link(self):
         import socket, time as _t
@@ -533,7 +647,7 @@ class GroundLinkTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.g.Monitor().gimbal("CHUTE")
 
-    def _board_thread(self, board, frames, loss, corrupt, sock, stop, rng_seed=3):
+    def _board_thread(self, board, frames, loss, corrupt, sock, stop, rng_seed=3, sent=None):
         import random, select as _select
         rng, target, i, beacon = random.Random(rng_seed), None, 0, 0.0
         import time as _t
@@ -558,6 +672,8 @@ class GroundLinkTests(unittest.TestCase):
                     frame = frame[:8] + b"?" + frame[9:]
                 sock.sendto(frame, target)
             elif i >= len(frames):
+                if sent is not None:
+                    sent.set()
                 stop.wait(0.005)
 
     def test_simulated_link_end_to_end(self):
@@ -609,13 +725,16 @@ class GroundLinkTests(unittest.TestCase):
                 self.assertEqual((folder / job["saved"]).read_bytes(), session_bytes)
                 stop.set(); board_thread.join()
                 # then the flight: 10 % loss and 2 % corrupted frames
-                stop = threading.Event()
-                board_thread = threading.Thread(target=self._board_thread, args=(board, frames, 0.10, 0.02, sock, stop), daemon=True)
+                stop, sent = threading.Event(), threading.Event()
+                board_thread = threading.Thread(target=self._board_thread, args=(board, frames, 0.10, 0.02, sock, stop),
+                                                kwargs={"sent": sent}, daemon=True)
                 board_thread.start()
-                deadline = _t.monotonic() + 20
-                while mon.status()["link"]["frames"] < 0.8 * len(frames) and _t.monotonic() < deadline:
-                    _t.sleep(0.05)
-                _t.sleep(0.3)
+                # Cumulative link.frames already includes the pad log download. Wait
+                # for this stream to finish and the receiver to drain its queue.
+                self.assertTrue(sent.wait(20), "simulated telemetry stream did not finish")
+                deadline = _t.monotonic() + 2
+                while mon.status()["history_next"] < 0.8 * len(rows) and _t.monotonic() < deadline:
+                    _t.sleep(0.02)
                 status = mon.status(0)
                 json.dumps(status)                    # the UI gets plain JSON
                 link = status["link"]
@@ -785,6 +904,27 @@ class HTTPTests(unittest.TestCase):
         self.assertEqual(self.request("/api/simulate", studio.defaults(), origin="https://evil.example")[0], 403)
         self.assertEqual(self.request("/", host="evil.example")[0], 403)
         self.assertEqual(self.request("/../studio.py")[0], 404)
+
+    def test_monitor_settings_shift_limits_only_for_board_trim(self):
+        cfg = studio.launch.read_config(ROOT)
+        cfg.update(SERVO_A_MIN_US=1250, SERVO_A_CENTER_US=1500, SERVO_A_MAX_US=1750,
+                   SERVO_B_MIN_US=1250, SERVO_B_CENTER_US=1500, SERVO_B_MAX_US=1750)
+        values = dict(cfg, SERVO_A_CENTER_US=1305, SERVO_B_CENTER_US=1365)
+        with patch.object(studio.launch, "read_config", return_value=cfg), \
+             patch.object(self.server.monitor, "send_settings", side_effect=lambda v: v) as send:
+            path = "/api/monitor/settings/send"
+            status, data = self.request(path, {"values": values})
+            self.assertEqual(status, 200, data)
+            saved = json.loads(data)["board"]
+            self.assertEqual((saved["SERVO_A_CENTER_US"], saved["SERVO_B_CENTER_US"]), (1305, 1365))
+            self.assertNotIn("SERVO_A_MIN_US", saved)
+            self.assertEqual(self.request(path, {"values": {"KP": 10}})[0], 400)
+            for bad in (True, "1305", 1305.5, 1200):
+                self.assertEqual(self.request(path, {"values": dict(values, SERVO_A_CENTER_US=bad)})[0], 400)
+            send.assert_called_once()
+            self.assertEqual(cfg["SERVO_A_MIN_US"], 1250)
+            with self.assertRaisesRegex(ValueError, "midway"):
+                studio.launch.validate_config(values)
 
     def test_api_simulation_and_errors(self):
         code, body = self.request("/api/simulate", studio.defaults())

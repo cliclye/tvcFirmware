@@ -22,6 +22,7 @@ void EasyTVC_AppInit(EasyTVCApp *app, uint32_t now_ms)
         .landed_max_altitude_m = 30.0f,
         .sensor_fault_ms = EASYTVC_CONTROL_HOLD_MS,   /* same grace as the controller's hold */
         .tvc_enable_delay_ms = 80U,
+        .burnout_confirm_ms = 100U,       /* one noisy low sample mid-burn is not burnout */
     };
     app->flight_config = flight_config;
     app->pyro_config.pulse_ms = 500U;
@@ -34,6 +35,8 @@ void EasyTVC_AppInit(EasyTVCApp *app, uint32_t now_ms)
     EasyTVC_LogRingInit(&app->log, app->log_storage, 32U);
     app->skip_text_telemetry = false;
     app->missed_s = 0.0f;
+    app->last_sample_ms = now_ms;
+    app->sample_seen = false;
 }
 
 bool EasyTVC_AppApplySettings(EasyTVCApp *app, const EasyTVCSettings *settings, bool physical_arm)
@@ -59,7 +62,17 @@ EasyTVCAppOutput EasyTVC_AppStep(EasyTVCApp *app, const EasyTVCAppInput *input)
             fabsf(input->accel_m_s2[i]) <= 235.36f;
     }
 
-    if (healthy) {
+    /* In the board loop only a successful read has age zero. Check before updating
+     * either estimator. A duplicate or older timestamp cannot supply new evidence. */
+    const uint32_t sample_ms = input->now_ms - input->sensor_age_ms;
+    const uint32_t elapsed = sample_ms - app->last_sample_ms;
+    const bool repeated = input->sensor_age_ms != 0U ||
+                          (app->sample_seen && (elapsed == 0U || elapsed > INT32_MAX));
+    if (!repeated) {
+        app->last_sample_ms = sample_ms;
+        app->sample_seen = true;
+    }
+    if (healthy && !repeated) {
         /* after a gap, this sample's rate stands in for the time that was skipped (50 ms at most) */
         const float dt_s = fminf(input->dt_s + app->missed_s, 0.05f);
         app->missed_s = 0.0f;
@@ -79,6 +92,9 @@ EasyTVCAppOutput EasyTVC_AppStep(EasyTVCApp *app, const EasyTVCAppInput *input)
     }
 
     const EasyTVCFlightInput flight_input = {
+        .sample_repeated = repeated,
+        .baro_stale = input->baro_stale,
+        .rotation_rate_rad_s = healthy ? vector_norm(input->gyro_rad_s) : 0.0f,
         .now_ms = input->now_ms,
         .sensors_healthy = healthy,
         .physical_arm_qualified = input->physical_arm_qualified,
@@ -93,8 +109,8 @@ EasyTVCAppOutput EasyTVC_AppStep(EasyTVCApp *app, const EasyTVCAppInput *input)
     output.euler = EasyTVC_AttitudeEuler(&app->attitude);
     output.nav = app->nav;
     output.control = EasyTVC_ControllerStep(&app->controller, &app->settings,
-        &app->attitude.orientation, input->now_ms, input->now_ms - input->sensor_age_ms,
-        input->dt_s, healthy, input->physical_arm_qualified, output.flight.tvc_enabled);
+        &app->attitude.orientation, input->now_ms, sample_ms,
+        input->dt_s, healthy && !repeated, input->physical_arm_qualified, output.flight.tvc_enabled);
     /* A controller problem (lost data, past the tilt limit) no longer ends the flight in FAULT:
      * TVC keeps going and the parachute logic is untouched. It's reported in output.control.fault. */
     output.flight.tvc_enabled = output.control.enabled;

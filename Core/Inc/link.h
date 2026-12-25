@@ -79,6 +79,7 @@ enum {
     EASYTVC_TLM_RECOVERY = 1u << 9, EASYTVC_TLM_SERVO_TEST = 1u << 10,   /* gimbal test or trim active */
     EASYTVC_TLM_ARM_REQ = 1u << 11,        /* the ground asked to arm (ARM / ARMOVR) */
     EASYTVC_TLM_ARM_OVR = 1u << 12,        /* ... with the override: no upright/still hold */
+    EASYTVC_TLM_PREFLIGHT_OK = 1u << 13,   /* board permits an arm request, still needs pad qualification */
 };
 
 typedef struct {
@@ -109,6 +110,7 @@ enum {
     EASYTVC_SYS_CONFIG_BAD = 1u << 3, EASYTVC_SYS_RECOVERY = 1u << 4, EASYTVC_SYS_FAULT = 1u << 5,
     EASYTVC_SYS_SD_ERRORS = 1u << 6, EASYTVC_SYS_SD_FULL = 1u << 7, EASYTVC_SYS_LINK_DROPS = 1u << 8,
     EASYTVC_SYS_LATE_TICKS = 1u << 9,
+    EASYTVC_SYS_NO_RECOVERY = 1u << 10, EASYTVC_SYS_NO_TRIM = 1u << 11,
 };
 
 typedef struct {

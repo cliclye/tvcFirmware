@@ -11,6 +11,9 @@ const TL = {gains: null, result: null, previous: null, tested: null, busy: false
 
 const tlSame = (a, b) => !!a && !!b && TL_FIELDS.every(([k]) => Math.abs(a[k] - b[k]) < 1e-9);
 const tlFromCfg = () => Object.fromEntries(TL_FIELDS.map(([k]) => [k, cfg[k]]));
+/* everything else the result depends on: the rocket, the sim inputs and the rest of the setup */
+const tlContext = () => JSON.stringify({vehicle, sim: sim || {}, cfg: Object.fromEntries(Object.entries(cfg || {}).filter(([k]) => !TL_FIELDS.some(([f]) => f === k)))});
+const tlCurrent = () => !!TL.tested && tlSame(TL.gains, TL.tested) && TL.testedContext === tlContext();
 const tlText = g => `P ${g.KP} · I ${g.KI} · D ${g.KD} · D filter ${g.DERIVATIVE_CUTOFF} Hz · slew ${g.OUTPUT_RATE_LIMIT}`;
 
 function tlRenderGains() {
@@ -31,12 +34,14 @@ function tlRenderState() {
   $("tl-source").className = `chip ${same ? "good" : "warn"}`;
   $("tl-rocket").textContent = `Rocket setup: ${tlText(tlFromCfg())}`;
   $("tl-use").disabled = same; $("tl-revert").disabled = same;
-  $("tl-stale").hidden = !TL.tested || tlSame(TL.gains, TL.tested);
+  $("tl-stale").hidden = !TL.tested || tlCurrent();
+  $("tl-stale").textContent = TL.tested && tlSame(TL.gains, TL.tested) ? "rocket or sim changed · test again" : "gains changed · test again";
 }
 function tlRequest() {
   if (!cfg || !vehicle) throw new Error("Rocket setup is not loaded yet.");
   for (const [key, label, min, max] of TL_FIELDS)
     if (!(TL.gains[key] >= min && TL.gains[key] <= max)) throw new Error(`${label}: enter a number from ${min} to ${max}.`);
+  TL.pendingContext = tlContext();   /* what this test is run on, for the stale check */
   return {config: {...cfg, ...TL.gains}, vehicle, sim: sim || {}};
 }
 
@@ -44,7 +49,7 @@ function tlRequest() {
 function tlTile(label, value, tone = "") { return el("div", {class: tone}, el("span", {text: label}), el("strong", {text: value})); }
 function tlShow(result) {
   if (TL.result && !tlSame(TL.result.gains, result.gains)) TL.previous = TL.result;
-  TL.result = result; TL.tested = {...result.gains};
+  TL.result = result; TL.tested = {...result.gains}; TL.testedContext = TL.pendingContext || tlContext();
   const all = [result.normal, ...result.stress], flights = all.reduce((a, x) => a + x.flights, 0), ok = all.reduce((a, x) => a + x.ok, 0);
   const worst = Math.max(...all.map(x => x.worst)), n = result.nominal, m = result.launch_margin;
   const bad = result.notes.some(x => x.level === "bad"), warn = result.notes.some(x => x.level === "warn");
@@ -117,7 +122,7 @@ action("tl-test", async () => {
 });
 action("tl-revert", () => { TL.gains = tlFromCfg(); tlRenderGains(); });
 action("tl-use", async () => {
-  if (TL.tested && !tlSame(TL.gains, TL.tested) || !TL.tested) {
+  if (!tlCurrent()) {
     if (!await confirmModal("These gains haven't been tested", [el("p", {text: "Test them first to see how they hold up, or continue to copy them to Rocket setup as they are."})], "Copy anyway")) return;
   } else if (TL.result && TL.result.notes.some(x => x.level === "bad") && !TL.result.held_all) {
     if (!await confirmModal("The test lost flights with these gains", [el("p", {text: "Copy them to Rocket setup anyway?"})], "Copy anyway")) return;

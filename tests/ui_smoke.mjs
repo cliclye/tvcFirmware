@@ -57,10 +57,30 @@ try {
     while(Date.now()<deadline) { if(await evaluate(expression)) return; await new Promise(r=>setTimeout(r,100)); }
     throw new Error(`UI did not become ready: ${expression}`);
   }
-  await until('document.querySelector("#peak")?.textContent !== "—" && document.querySelector("#peak")?.textContent.includes("°")');
+  await until('window.themeLoaded && typeof cfg !== "undefined" && cfg && document.querySelector("#go-banner strong")');
+  // The old controller profile now lives inside a collapsed section and runs on demand.
+  await evaluate(`document.querySelector("[data-tab=tune]").click();
+    document.querySelector(".legacy-model").open = true;
+    document.querySelector("#run").click()`);
+  await until('document.querySelector("#peak")?.textContent.includes("°")');
   assert.match(await evaluate('document.querySelector("#simulation-status").textContent'),/Simulation completed/);
   assert.equal(await evaluate('document.querySelectorAll("#axes input").length'),14);
-  assert.equal(await evaluate('document.querySelector("#write").disabled'),true);
+  // Render synthetic status only. No board requests, even with override selected.
+  for (const [flags, faults, reason] of [
+      [{}, {}, /preflight/i],
+      [{preflight_ok:true}, {no_trim:true}, /calibration/i],
+      [{preflight_ok:true}, {no_recovery:true}, /parachute/i]]) {
+    const state = {connected:true, idle:true, age:{tlm:0},
+                   latest:{tlm:{state:'IDLE',flags},sys:{image:'flight',errors:faults}}};
+    const row = await evaluate(`(() => {
+      ltRenderArm(${JSON.stringify(state)});
+      return [document.querySelector("#arm-slide").disabled,document.querySelector("#arm-override").disabled,
+              document.querySelector("#arm-sub").textContent];
+    })()`);
+    assert.equal(row[0],true);
+    assert.equal(row[1],true);
+    assert.match(row[2],reason);
+  }
   const original = await evaluate('document.querySelector("#final").textContent');
   await evaluate(`(() => {const n=document.querySelector('#conditions input[aria-label="Peak gust"]');n.value=20;n.dispatchEvent(new Event('input',{bubbles:true}));document.querySelector('#run').click();})()`);
   await until('!document.querySelector("#run").disabled');
@@ -72,8 +92,37 @@ try {
   await until('!document.querySelector("#run").disabled');
   const screenshot = await call('Page.captureScreenshot',{format:'png'},sessionId);
   await writeFile(join(directory,'studio-desktop.png'),Buffer.from(screenshot.data,'base64'));
-  await evaluate('document.querySelector("[data-tab=device]").click()');
-  assert.equal(await evaluate('document.querySelector("#device").hidden'),false);
+  await evaluate('document.querySelector("[data-tab=checklist]").click()');
+  assert.equal(await evaluate('document.querySelector("#checklist").hidden'),false);
+  assert.equal(await evaluate('document.querySelector("#go-banner strong").textContent'),'NO-GO');
+  // Local simulation only. Render a fabricated batch and check that an
+  // assumption is clearly visible even when every simulated run succeeded.
+  await until('typeof sim !== "undefined" && sim && goSim.key && !goSim.running');
+  assert.equal(await evaluate('JSON.parse(goSim.key).inputs.pyro_unlocked'), 0);
+  if (await evaluate('!cfg.CHUTE_CHANNEL && cfg.PYRO_CHUTE_CHANNEL && !pyroCompiledIn && sim.pyro_unlocked === 1')) {
+    assert.match(await evaluate('document.querySelector("#go-banner p").textContent'), /NO_RECOVERY/);
+    assert.equal(await evaluate('goSim.result.verdict.some(v => v.level === "bad" && /locked/.test(v.text))'), true);
+    await evaluate('runSimFlight()');
+    assert.equal(await evaluate('document.querySelector("#sim-recovery-chip").hidden'), false);
+    assert.match(await evaluate('document.querySelector("#sim-verdict").textContent'), /Hypothetical recovery/i);
+    assert.equal(await evaluate('document.querySelector("#go-banner strong").textContent'), 'NO-GO');
+  }
+  const labels = await evaluate(`(() => {
+    const box = document.querySelector("#sim-batch-result");
+    const rows = [{success:true,wind:1,tilt:3}];
+    const result = {count:1,success:1,ascent_ok:1,runs:rows,reasons:{}};
+    renderBatch({...result, recovery:{deploys:true,assumed_unlocked:true}});
+    const title = box.querySelector("h2").textContent, detail = box.querySelector(".check-line").textContent;
+    const good = !!box.querySelector(".chip.good");
+    renderBatch({...result, recovery:{deploys:true,assumed_unlocked:false}});
+    const normal = box.textContent;
+    box.hidden = true;
+    return [title, detail, good, normal];
+  })()`);
+  assert.match(labels[0], /hypothetical recoveries/i);
+  assert.match(labels[1], /checklist ignores/i);
+  assert.equal(labels[2], false);
+  assert.doesNotMatch(labels[3], /hypothetical|null/i);
   await evaluate('document.querySelector("[data-tab=tune]").click()');
   await call('Emulation.setDeviceMetricsOverride',{width:390,height:844,deviceScaleFactor:1,mobile:true},sessionId);
   await new Promise(r=>setTimeout(r,200));

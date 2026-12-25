@@ -50,7 +50,7 @@ bool EasyTVC_PadArmStep(EasyTVCPadArm *pad, const EasyTVCPadArmConfig *config,
 /* True while still qualifying (for a fast-blinking LED). */
 bool EasyTVC_PadArmQualifying(const EasyTVCPadArm *pad);
 
-/* Parachute release: at detected apogee (or later states), or backup_ms after launch at the
- * latest. Never before launch. */
+/* Release at apogee, during descent, or on the backup timer. Landing by itself
+ * gives no evidence of an apogee event. Never before launch. */
 bool EasyTVC_ChuteShouldOpen(bool launched, uint32_t ms_since_launch, EasyTVCFlightState state,
                              bool apogee_event, uint32_t backup_ms);

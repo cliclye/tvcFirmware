@@ -101,6 +101,7 @@ bool EasyTVC_ChuteShouldOpen(bool launched, uint32_t ms_since_launch, EasyTVCFli
     if (!launched) {
         return false;
     }
+    /* LANDED is also reachable directly from FAULT with no apogee observation. */
     return apogee_event || state == EASYTVC_FLIGHT_APOGEE || state == EASYTVC_FLIGHT_DESCENT ||
-           state == EASYTVC_FLIGHT_LANDED || ms_since_launch >= backup_ms;
+           ms_since_launch >= backup_ms;
 }

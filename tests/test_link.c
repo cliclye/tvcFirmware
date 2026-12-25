@@ -296,6 +296,10 @@ int main(void)
         EasyTVCSettings tight = set;
         tight.servo[1].minimum_us = 1450;                             /* centre 1520 - 100 would leave < 50 us of travel */
         assert(!EasyTVC_ServoTestCommand(&st, &tight, EASYTVC_FLIGHT_IDLE, "TRIM", "0,-100", 0, &err) && !strcmp(err, "RANGE"));
+        tight = set;
+        tight.servo[0].minimum_us = 1055;
+        assert(!EasyTVC_ServoTestCommand(&st, &tight, EASYTVC_FLIGHT_IDLE, "TRIM", "-56,0", 0, &err));
+        assert(EasyTVC_ServoTestCommand(&st, &tight, EASYTVC_FLIGHT_IDLE, "TRIM", "-55,0", 0, &err));
         assert(EasyTVC_ServoTestCommand(&st, &set, EASYTVC_FLIGHT_IDLE, "TRIM", "-12,30", 0, &err));
         assert(EasyTVC_ServoTestApply(&st, &set, EASYTVC_FLIGHT_IDLE, 5000, p) && p[0] == 1488 && p[1] == 1550);
         p[0] = 1100;                                                  /* bench follow at the stop: the stop moves with the trim */

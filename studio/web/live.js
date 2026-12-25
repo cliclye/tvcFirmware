@@ -120,6 +120,11 @@ async function ltPoll() {
     const s = await api("monitor/status", LT.next == null ? {} : {since: LT.next});
     liveStatus = s; ltIngest(s); ltRender(); ltAnnounce(s);
   } catch (error) { notice(error.message); reportIssue("studio:poll", "error", "Studio", `Can't read the link from Studio's server: ${error.message}`);
+    if (liveStatus) {
+      liveStatus = {...liveStatus, connected: false, idle: false};
+      ltRenderArm(liveStatus);
+      updateGo();
+    }
     LT.timer = setTimeout(ltPoll, 1000); return; }
   /* a hidden page polls slowly, just enough to keep the sidebar badge current */
   if (liveStatus.connected) LT.timer = setTimeout(ltPoll, $("live").hidden ? 1000 : LT_POLL_MS);
@@ -136,6 +141,7 @@ function ltAnnounce(s) {
 
 function ltReset() {
   LT.hist = []; LT.next = null; LT.lastMs = null; LT.evKey = LT.padKey = "";
+  BS.board = null;
   LT.boardCfg = null; LT.cfgTried = false; LT.maxAlt = LT.apogeeAlt = null;
 }
 function ltIngest(s) {
@@ -145,6 +151,7 @@ function ltIngest(s) {
   }
   for (const h of s.history || []) {
     if (LT.lastMs != null && h.ms < LT.lastMs - 1000) {   /* the board rebooted */
+      LT.boardCfg = null; LT.cfgTried = false; BS.board = null;
       LT.hist = []; LT.maxAlt = LT.apogeeAlt = null;
       reportIssue("board:reboot", "warn", "Board", `The board restarted (its clock went from ${(LT.lastMs / 1000).toFixed(1)} s back to ${(h.ms / 1000).toFixed(1)} s). Power glitch, brown-out or a reset.`);
     }
@@ -161,6 +168,7 @@ function ltIngest(s) {
 /* ---- DOM, once per poll ---- */
 function ltRender() {
   const s = liveStatus; if (!s) return;
+  if (cfg) updateGo();
   renderLive();                       /* status tiles, bubble, nose axis, sensor test (launch.js) */
   ltRenderLink(s); ltRenderMode(s); ltRenderConnect(s); ltRenderReadouts(s); ltRenderClock(s); ltRenderEvents(s); ltRenderPad(s); ltRenderArm(s);
   ltCheckIssues(s);
@@ -177,7 +185,12 @@ function ltRender() {
 function ltArmView(s) {
   const t = s.latest.tlm, y = s.latest.sys, fresh = s.connected && s.age.tlm != null && s.age.tlm < 2.5;
   const state = t ? t.state : y ? y.state : null, f = t ? t.flags : {};
-  return {fresh, state, req: !!f.arm_req, ovr: !!f.arm_ovr, armed: state === "ARMED",
+  const errors = y?.errors || {};
+  const block = errors.no_recovery ? "No available parachute output" :
+    errors.no_trim ? "No valid servo calibration on the SD card" :
+    f.servo_test ? "Gimbal test or trim preview is active" :
+    !f.preflight_ok ? "Waiting for board preflight confirmation" : "";
+  return {fresh, state, block, req: !!f.arm_req, ovr: !!f.arm_ovr, armed: state === "ARMED",
           launched: !!state && !["IDLE", "ARMED"].includes(state), flightImage: !y || y.image === "flight"};
 }
 function ltRenderArm(s) {
@@ -188,10 +201,11 @@ function ltRenderArm(s) {
   else if (v.armed) { title = v.ovr ? "ARMED · OVERRIDE" : "ARMED"; sub = v.ovr ? "checks skipped · TVC starts at liftoff" : "hands off · TVC starts at liftoff"; tone = "armed"; }
   else if (v.req) { title = "ARMING…"; sub = v.ovr ? "arming now (override)" : "stand it upright and still for 3 s"; tone = "pending"; }
   else if (!v.flightImage) { title = "SAFE"; sub = "arming only in Flight mode (power cycle the board)"; tone = "safe"; }
+  else if (v.block) { title = "BLOCKED"; sub = v.block; }
   else { title = "SAFE"; sub = "slide to arm when the rocket is on the pad"; tone = "safe"; }
   $("arm-state").textContent = title; $("arm-sub").textContent = sub;
   box.className = `clock-arm ${tone}`;
-  const canArm = v.fresh && v.state === "IDLE" && s.idle && !v.req && v.flightImage && !LT.armBusy;
+  const canArm = v.fresh && v.state === "IDLE" && s.idle && !v.req && !v.block && v.flightImage && !LT.armBusy;
   slide.disabled = !canArm;
   $("arm-slide-wrap").hidden = v.req || v.armed || v.launched;
   $("arm-slide-wrap").classList.toggle("override", $("arm-override").checked);
@@ -214,6 +228,9 @@ async function ltArm() {
     const m = error.message.replace(/^The board refused \w+: /, "");
     const why = {NOT_IDLE: "the board isn't idle on the pad", NOT_FLIGHT_MODE: "the board isn't in Flight mode (power cycle it)",
                  NOT_READY: "the board isn't ready to fly (IMU, config, SD card or recovery boot: see Issues)",
+                 NO_RECOVERY: "no available parachute output",
+                 NO_TRIM: "no valid servo calibration on the SD card",
+                 SERVO_TEST: "a gimbal test or trim preview is active",
                  GYRO_CAL: "the gyro isn't calibrated, so override can't be used: arm normally (it re-calibrates on the pad)",
                  COMMAND: "this firmware has no arming from Studio: install the current flight image over USB-C"}[m];
     throw new Error(why ? `Not armed: ${why}.` : error.message);
@@ -409,7 +426,7 @@ function ltRenderClock(s) {
     : [plan.servo ? `servo S${plan.servo}` : "", plan.charge ? `charge P${plan.charge}${plan.locked ? " (locked)" : ""}` : ""].filter(Boolean).join(" + ")
       + ` · ${plan.charge && plan.alt_m ? `${plan.alt_m.toFixed(0)} m on the way down` : "apogee"}${plan.charge && plan.delay_s ? ` + ${plan.delay_s.toFixed(1)} s` : ""}`
       + ` or T+${plan.backup_s != null ? plan.backup_s.toFixed(1) : "?"} s`;
-  if (plan.charge && !plan.servo && plan.locked) ltSetClock("chute-eta", "NONE (locked)", "charge is the only recovery and pyro outputs are locked: motor ejection only", "soon");
+  if (plan.charge && !plan.servo && plan.locked) ltSetClock("chute-eta", "NONE (locked)", "No available onboard parachute output", "soon");
   else if (!plan.servo && !plan.charge) ltSetClock("chute-eta", "—", how, "hold");
   else if (!launched || !t || t.deploy_eta_s == null) ltSetClock("chute-eta", plan.backup_s != null ? `≤ T+${plan.backup_s.toFixed(1)} s` : "—", how, "hold");
   else if (t.deploy_eta_s <= 0) ltSetClock("chute-eta", plan.charge && plan.locked && !plan.servo ? "DUE · locked" : "DEPLOYED", how, "done");
@@ -493,11 +510,13 @@ function ltRenderPad(s) {
     $(id).disabled = !idle || running;
   $("pt-eject").disabled = !idle || running || !boardPyroLive();
   $("pt-eject-note").textContent = !s.connected ? "" : !boardPyroLive() ? "Locked in this board's firmware: nothing would fire." : !idle ? "Only while idle." : "Outputs LIVE on this board.";
-  $("bs-chip").textContent = !s.connected ? "not connected" : !idle ? "locked · not IDLE" : LT.boardCfg && LT.boardCfg.RADIO_SETTINGS ? "board uses radio settings" : "board uses installed settings";
-  $("bs-chip").className = `chip ${idle ? (LT.boardCfg && LT.boardCfg.RADIO_SETTINGS ? "warn" : "good") : ""}`;
+  const noTrim = s.latest.sys?.errors?.no_trim;
+  $("bs-chip").textContent = !s.connected ? "not connected" : !idle ? "locked · not IDLE" : noTrim ? "calibration unavailable" :
+    LT.boardCfg?.RADIO_SETTINGS ? "board uses radio settings" : "board uses installed settings";
+  $("bs-chip").className = `chip ${idle ? (noTrim ? "bad" : LT.boardCfg?.RADIO_SETTINGS ? "warn" : "good") : ""}`;
   $("pt-chip").textContent = !s.connected ? "not connected" : !idle ? "locked · not IDLE" : boardPyroLive() ? "outputs LIVE" : "outputs locked";
   $("pt-chip").className = `chip ${idle ? (boardPyroLive() ? "bad" : "good") : ""}`;
-  ltRenderGimbal(s, idle && !running);
+  ltRenderGimbal(s, idle && !running && !s.latest.sys?.errors?.no_trim && !s.latest.tlm?.flags?.recovery);
   const resumable = dl && !running && !dl.done && dl.bytes > 0;
   $("pad-resume").hidden = !resumable; $("pad-resume").disabled = !idle;
   $("pad-cancel").hidden = !running;
@@ -558,7 +577,7 @@ function ltRenderGimbal(s, enabled) {
   $("gim-chip").textContent = !enabled ? "locked" : testing ? "test active" : "ready";
   $("gim-chip").className = `chip ${!enabled ? "" : testing ? "warn" : "good"}`;
   for (const [n, k] of [[0, "a"], [1, "b"]]) {
-    $(`gim-${k}-out`).textContent = t ? `${t.pulse[n]} µs · ${(ltServoFraction(n, t.pulse[n]) * 100).toFixed(0)} %` : "—";
+    $(`gim-${k}-out`).textContent = !t ? "—" : !t.pulse[n] ? "Output off" : `${t.pulse[n]} µs · ${(ltServoFraction(n, t.pulse[n]) * 100).toFixed(0)} %`;
     const trim = (GIM.trimWant || GIM.trim)[n];
     $(`trim-${k}`).textContent = `${trim > 0 ? "+" : ""}${trim} µs`;
   }
@@ -623,12 +642,12 @@ action("trim-reset", () => trimTo([0, 0]));
 action("trim-save", async () => {
   if (GIM.trimWant || GIM.trimSending) throw new Error("Still sending the trim to the board: try again in a moment.");
   if (!GIM.trim[0] && !GIM.trim[1]) throw new Error("No trim to save: nudge a servo first.");
-  /* the trim is relative to the centre compiled into the board, which may differ from Rocket setup */
+  /* The trim is relative to the centre currently reported by the board. */
   const board = (await api("monitor/config", {})).board, trim = [...GIM.trim];
   const next = ["A", "B"].map((k, n) => board[`SERVO_${k}_CENTER_US`] + trim[n]);
   /* the endpoints move with the centre, so the travel stays equal both ways around the real centre */
-  const clampUs = v => Math.max(900, Math.min(2100, v));
-  const ends = ["A", "B"].map((k, n) => [clampUs(board[`SERVO_${k}_MIN_US`] + trim[n]), clampUs(board[`SERVO_${k}_MAX_US`] + trim[n])]);
+  const ends = ["A", "B"].map((k, n) => [board[`SERVO_${k}_MIN_US`] + trim[n], board[`SERVO_${k}_MAX_US`] + trim[n]]);
+  if (ends.some(([lo, hi]) => lo < 1000 || hi > 2000)) throw new Error("Trim would exceed the board's pulse range.");
   const rows = ["A", "B"].map((k, n) => el("li", {text: `Servo ${k}: centre ${board[`SERVO_${k}_CENTER_US`]} → ${next[n]} µs (${trim[n] >= 0 ? "+" : ""}${trim[n]}), endpoints ${ends[n][0]}–${ends[n][1]} µs`}));
   if (!await confirmModal("Save the trim to Rocket setup?", [el("ul", {}, ...rows),
       el("p", {text: "Rocket setup gets the new centres, and both endpoints move by the same amount so the mount swings equally each way. The board keeps flying its compiled-in values until you build and install over USB-C."})], "Save")) return;
@@ -677,19 +696,27 @@ async function bsReadBoard() {
 action("bs-load-board", async () => { bsFill(await bsReadBoard()); notice("Loaded the values the board is using now."); });
 action("bs-load-setup", () => { if (!cfg) throw new Error("Rocket setup isn't loaded."); bsFill(cfg); });
 async function bsSend(values, title) {
-  const before = BS.board || await bsReadBoard();
+  const before = await bsReadBoard();
   const changes = BS_FIELDS.filter(([key]) => Math.abs(values[key] - before[key]) > 1e-6)
     .map(([key, label]) => el("li", {text: `${label}: ${before[key]} → ${values[key]}`}));
-  if (!changes.length) throw new Error("Nothing to change: these are the values the board already uses.");
+  if (before.RADIO_SETTINGS === 0) changes.push(el("li", {text:
+    `Store the SD calibration. Check both centres before continuing. A ${values.SERVO_A_CENTER_US} µs, B ${values.SERVO_B_CENTER_US} µs. Servos may move.`}));
+  if (!changes.length) throw new Error("The board already uses these values.");
   if (!await confirmModal(title, [el("ul", {}, ...changes),
-      el("p", {text: "The board stores them on its SD card and uses them from now on, until you install firmware again. It only accepts them on the pad (IDLE, not armed)."})], "Send")) return null;
+      el("p", {text: "The board saves these settings to its SD card and ends any gimbal preview. A firmware change can invalidate the saved settings."})], "Send")) return null;
   const r = await api("monitor/settings/send", {values: {...before, ...values}});
+  GIM.trim = [0, 0];
   const board = await bsReadBoard();
   const mismatch = BS_FIELDS.filter(([key]) => Math.abs(board[key] - r.board[key]) > 1e-6);
   if (mismatch.length) throw new Error("Read-back mismatch: " + mismatch.map(([, l]) => l).join(", ") + ". Send again.");
   bsFill(board);
   if ($("bs-also-setup").checked && cfg) {
-    BS_FIELDS.forEach(([key]) => { cfg[key] = board[key]; });
+    BS_FIELDS.forEach(([key]) => {
+      /* a new centre takes both endpoints with it: the travel stays the same each way */
+      const m = /^SERVO_([AB])_CENTER_US$/.exec(key), shift = m ? board[key] - cfg[key] : 0;
+      if (shift) { cfg[`SERVO_${m[1]}_MIN_US`] += shift; cfg[`SERVO_${m[1]}_MAX_US`] += shift; }
+      cfg[key] = board[key];
+    });
     renderRocket(); cfgChanged();
   }
   $("bs-result").replaceChildren(el("div", {class: "assessment good", text:
@@ -699,10 +726,11 @@ async function bsSend(values, title) {
 }
 action("bs-send", () => bsSend(bsValues(), "Send these settings to the board?"));
 action("bs-reset", async () => {
-  if (!await confirmModal("Use the installed values again?", [el("p", {text: "The settings sent over the radio are cleared from the board's card. It goes back to the values compiled into the firmware you installed."})], "Reset")) return;
+  if (!await confirmModal("Clear stored settings?", [el("p", {text: "This clears the SD calibration. Firmware 0.6 and later will inhibit TVC and arming without a valid record."})], "Reset")) return;
   await api("monitor/settings/reset", {});
+  GIM.trim = [0, 0];
   bsFill(await bsReadBoard());
-  $("bs-result").replaceChildren(el("div", {class: "assessment good", text: "The board is back on the installed values."}));
+  $("bs-result").replaceChildren(el("div", {class: "assessment warn", text: "Stored servo calibration cleared. Check the board status."}));
 });
 action("trim-board", async () => {
   if (GIM.trimWant || GIM.trimSending) throw new Error("Still sending the trim to the board: try again in a moment.");
@@ -789,11 +817,12 @@ function ltRequestDraw() {
   });
 }
 function ltServoFraction(n, pulse) {
-  /* inverse of EasyTVC_ServoPulse, with the saved servo calibration */
-  if (!cfg) return 0;
-  const k = n ? "B" : "A", c = cfg[`SERVO_${k}_CENTER_US`];
-  const span = Math.min(cfg[`SERVO_${k}_MAX_US`] - c, c - cfg[`SERVO_${k}_MIN_US`]);   /* equal travel both ways */
-  return cfg[`SERVO_${k}_DIRECTION`] * (pulse - c) / Math.max(1, span);
+  if (!pulse) return 0;
+  const calibration = LT.boardCfg || cfg;
+  if (!calibration) return 0;
+  const k = n ? "B" : "A", c = calibration[`SERVO_${k}_CENTER_US`];
+  const span = Math.min(calibration[`SERVO_${k}_MAX_US`] - c, c - calibration[`SERVO_${k}_MIN_US`]);
+  return calibration[`SERVO_${k}_DIRECTION`] * (pulse - c) / Math.max(1, span);
 }
 const LT_PLOTS = ["plot-alt", "plot-vs", "plot-acc", "plot-gyro", "plot-att", "plot-baro", "plot-tvca", "plot-tvcb"];
 function ltDrawPlots() {
@@ -819,9 +848,10 @@ function ltDrawPlots() {
 
 /* the rocket at its estimated attitude, drawn with the 3D sim's mesh and renderer maths */
 function ltGimbal(pulse, n) {
-  const m = rocketModel, k = n ? "B" : "A";
-  if (!m || !cfg) return 0;
-  const horn = (pulse - cfg[`SERVO_${k}_CENTER_US`]) * m.servo_deg_per_us * Math.PI / 180;
+  if (!pulse) return 0;
+  const m = rocketModel, k = n ? "B" : "A", calibration = LT.boardCfg || cfg;
+  if (!m || !calibration) return 0;
+  const horn = (pulse - calibration[`SERVO_${k}_CENTER_US`]) * m.servo_deg_per_us * Math.PI / 180;
   const g = Math.asin(Math.max(-1, Math.min(1, m.linkage_ratio * Math.sin(horn)))) * 180 / Math.PI;
   return Math.max(-m.stop_deg, Math.min(m.stop_deg, g)) * Math.PI / 180;
 }
@@ -924,6 +954,8 @@ function ltDrawAttitude() {
 
 /* ---- issues & errors (log kept in app.js: reportIssue / issueCondition) ---- */
 const SYS_ERROR_TEXT = {
+  no_recovery: ["error", "No available onboard parachute output. Arming is blocked."],
+  no_trim: ["error", "No valid SD calibration. TVC and arming are blocked."],
   imu_fail: ["error", "IMU (BMI088) not responding"], baro_stale: ["warn", "Barometer data is stale"],
   sd_missing: ["warn", "No SD card: this flight would not be logged"], config_bad: ["error", "The board rejected its configuration"],
   recovery: ["error", "Recovery boot: the board restarted unexpectedly (charges stay safe, servo opens)"], fault: ["error", "Board reports a fault"],

@@ -32,6 +32,13 @@ EasyTVCControlOutput EasyTVC_ControllerStep(EasyTVCController *c,
     const bool config_ok = EasyTVC_SettingsValid(s);
     float norm = q->w*q->w + q->x*q->x + q->y*q->y + q->z*q->z;
     const bool attitude_ok = isfinite(norm) && fabsf(norm - 1.0f) < 0.02f;
+    /* While TVC is off (on the pad), a gap only means "start fresh": without this, a long gap
+     * before arming left last_sample_ms stale, every later sample failed the gap check, and the
+     * first correction after launch waited out a whole hold (~105 ms late). */
+    if (!boost_enabled && c->sample_seen &&
+        (uint32_t)(sample_ms - c->last_sample_ms) > 20U + EASYTVC_CONTROL_HOLD_MS) {
+        c->sample_seen = false;
+    }
     /* soft: this tick's sample is missing, old or untrusted (it comes back on its own) */
     const bool sample_ok = isfinite(dt_s) && dt_s > 0.0f && dt_s <= 0.02f && healthy &&
         (uint32_t)(now_ms - sample_ms) <= 20U &&

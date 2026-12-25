@@ -52,14 +52,14 @@ graphs, 3D replay of flight logs and sensor tests, CSV).
 
 ### Flight logic (`flight_fsm.c`, `pad_arm.c`, `main.c`)
 - States: **IDLE → ARMED → BOOST → COAST → APOGEE → DESCENT → LANDED**, plus **FAULT**.
-- **Arming**: automatic on the pad after `ARM_HOLD_MS` vertical and still (`pad_arm.c`); tipping past
-  `DISARM_TILT_DEG` disarms. There is no arm command anywhere.
-- **Launch**: |a| ≥ `LAUNCH_ACCEL_G` (now 1.8 g) and axial ≥ half of it for `LAUNCH_CONFIRM_MS`.
-  TVC on after `TVC_ENABLE_DELAY_MS` and stays on until LANDED (never gives up in the air).
+- The flight image requires a ground request. Both `ARM` and `ARMOVR` are blocked when
+  recovery or recorded calibration is unavailable. A trim preview also blocks arming.
+- Launch confirmation requires an uninterrupted interval of fresh, predominantly axial
+  readings. A sensor dropout breaks confirmation. Hard sensor failures disarm on the pad.
 - **Burnout** → COAST on low axial acceleration. **Apogee**: vertical speed ≤ 0 after the minimum
   time, or the failsafe time.
-- **Recovery**: parachute **servo** on channel 3 opens at APOGEE/DESCENT/LANDED or `CHUTE_BACKUP_MS`
-  after launch. **Pyro outputs are compiled out** (`EASYTVC_PYRO_OUTPUTS_COMPILED_IN 0`).
+- The v5.7 image has no release servo and its pyrotechnic outputs are disabled.
+  LANDED alone never counts as an apogee event.
 - Useful live: state, time since launch, attitude, rates, acceleration, baro altitude and vertical
   speed, tilt, TVC commands, servo pulses, chute flag, health flags.
 
@@ -129,14 +129,17 @@ Firmware 0.5 adds `pressure_pa, baro_temp_cdeg` (26 fields).
 `deploy_eta_ms` (firmware 0.4+): until the parachute deploys (release servo or ejection charge), −1 before
 launch or with no recovery set, 0 once deployed. Firmware 0.3 sent the first 23 fields only.
 Flags bits 0–10: imu_ok, baro_ok, gyro_cal, accel_sat, gyro_sat, tvc, ctrl_fault, chute, armed, recovery,
-servo_test (gimbal test or trim active).
+servo_test (gimbal test or trim active). Bits 11 and 12 indicate an arm request and override.
+Firmware 0.6 adds bit 13, `preflight_ok`. Studio requires fresh confirmation of this bit
+for either arm request. Older firmware cannot provide it. A zero TVC pulse means output off.
 
 **SYS**: 1 Hz (23 fields): `ms, image (0 flight, 1 bench, 2 sensor test), state, armed, chute,
 batt_pin_mv, vdda_mv, continuity (bits P1..P3, raw levels), pyro_armed, pyro_fired (both 0 unless the pyro outputs are unlocked),
 sd_ok, session, records, dropped, write_errors, sd_left_kb, loop_max_us, late_ticks, imu_errors,
 baro_age_ms, link_dropped, link_ignored, errors`.
 Error bits 0–9: imu_fail, baro_stale, sd_missing, config_bad, recovery, fault, sd_errors, sd_full,
-link_drops, late_ticks.
+link_drops, late_ticks. Firmware 0.6 adds bit 10, `no_recovery`, and bit 11, `no_trim`.
+An available output does not verify a physical deployment.
 
 **EVT**: `ms,NAME` on each state change (LAUNCH_DETECTED, BURNOUT, APOGEE, DESCENT, LANDED, FAULT,
 ARMED, IDLE) and IMU_OK / IMU_LOST, PARACHUTE_RELEASED, CHARGE_FIRED (or CHARGE_DUE_LOCKED while the
@@ -157,7 +160,7 @@ old `B`, `T`, `Q` text lines, now framed.
 | `LOGINFO` | IDLE only | `sd_ready,session,record_bytes (32),session_sectors (16384)` |
 | `LOGREAD` | IDLE only | `session,offset` → `session,offset,128,<crc32 hex>,<base64 of 128 bytes>` |
 | `SETCFG` | IDLE, not armed | the 14 tunables (`groundlink.TUNABLE_FIELDS`, wire units) → stored on the SD card, read back, applied; reply = the set now in use |
-| `CFGRESET` | IDLE, not armed | clears the stored set: back to the installed values |
+| `CFGRESET` | IDLE, disarmed | Clears the stored set and inhibits TVC and arming until a valid record is available |
 | `PYROARM` | IDLE, not armed | `channel` (1 or 3) → `channel,code,locked,continuity` |
 | `PYROFIRE` | IDLE, not armed | `channel,code,ms` (20–1000 ms, the code from PYROARM within 10 s, once) → `channel,ms,locked,continuity` |
 | `BEEP` | IDLE only | ~2 s of red/green/blue LEDs and beeps |

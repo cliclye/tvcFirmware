@@ -21,6 +21,9 @@ typedef struct {
     /* In BOOST/COAST, sensors must be unhealthy this long before FAULT (0 = at once). One missed
      * IMU read must not end TVC for the rest of the flight. */
     uint32_t sensor_fault_ms;
+    /* BOOST -> COAST needs the axial acceleration below burnout_axial_accel_g this long
+     * (0 = one sample). One noisy sample mid-burn must not end BOOST. */
+    uint32_t burnout_confirm_ms;
 } EasyTVCFlightConfig;
 
 typedef struct {
@@ -32,6 +35,10 @@ typedef struct {
     float axial_acceleration_g;
     float altitude_m;
     float vertical_speed_m_s;
+    /* An old IMU reading interrupts every confirmation window. */
+    bool sample_repeated;
+    bool baro_stale;
+    float rotation_rate_rad_s;
 } EasyTVCFlightInput;
 
 typedef struct {
@@ -58,6 +65,8 @@ typedef struct {
     bool unhealthy_active;
     uint32_t unhealthy_since_ms;
     bool launched;               /* latched at BOOST: TVC then stays on until LANDED */
+    bool burnout_candidate_active;
+    uint32_t burnout_candidate_ms;
 } EasyTVCFlightMachine;
 
 void EasyTVC_FlightInit(EasyTVCFlightMachine *machine,

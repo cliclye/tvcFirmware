@@ -22,6 +22,8 @@
 
 static uint32_t write_started_ms;
 static bool write_pending;
+static uint32_t busy_since_ms;
+static bool busy_waiting;
 
 static uint8_t xfer(uint8_t byte)
 {
@@ -47,7 +49,21 @@ static bool sd_wait_ready(uint32_t timeout_ms)
         if (xfer(0xFFU) == 0xFFU) {
             return true;
         }
+        STM32_WatchdogFeed();   /* bounded by the timeout; only boot and IDLE-only calls wait here */
     }
+    return false;
+}
+
+/* One quick look (8 bytes, ~6 us) for the calls the control loop makes in flight. */
+static bool sd_ready_now(void)
+{
+    sd_select();
+    for (uint8_t i = 0; i < 8U; i++) {
+        if (xfer(0xFFU) == 0xFFU) {
+            return true;
+        }
+    }
+    sd_deselect();
     return false;
 }
 
@@ -89,6 +105,7 @@ SD_Result SD_Raw_Init(SD_Card *sd)
     sd->capacity = 0U;
     sd->sector_size = 512U;
     write_pending = false;
+    busy_waiting = false;
 
     EasyTVC_SPI3_SetFast(false);   /* 100-400 kHz is mandatory until the card is initialised */
 
@@ -188,6 +205,7 @@ SD_Result SD_Raw_ReadSector(SD_Card *sd, uint32_t sector, uint8_t *buffer)
     uint8_t token = 0xFFU;
     while (token == 0xFFU) {
         token = xfer(0xFFU);
+        STM32_WatchdogFeed();   /* bounded by SD_TOKEN_TIMEOUT_MS */
         if ((uint32_t)(STM32_Millis() - start) > SD_TOKEN_TIMEOUT_MS) {
             sd_deselect();
             return SD_TIMEOUT;
@@ -212,9 +230,24 @@ SD_Result SD_Raw_WriteStart(SD_Card *sd, uint32_t sector, const uint8_t *buffer)
     if (!sd->initialized) {
         return SD_NOT_INITIALIZED;
     }
+    /* Never wait here: a card can stay busy past SD_WRITE_TIMEOUT_MS, and the watchdog would reset
+     * the board in flight. The caller keeps the sector and tries again on a later tick. A card that
+     * stays busy is reported as SD_TIMEOUT once per SD_WRITE_TIMEOUT_MS. */
     if (write_pending) {
         return SD_BUSY;
     }
+    if (!sd_ready_now()) {
+        const uint32_t now = STM32_Millis();
+        if (!busy_waiting) {
+            busy_waiting = true;
+            busy_since_ms = now;
+        } else if ((uint32_t)(now - busy_since_ms) > SD_WRITE_TIMEOUT_MS) {
+            busy_since_ms = now;
+            return SD_TIMEOUT;
+        }
+        return SD_BUSY;
+    }
+    busy_waiting = false;
 
     if (sd_command(SD_CMD24, sd_address(sd, sector), 0xFFU) != 0x00U) {
         sd_deselect();
@@ -265,12 +298,19 @@ SD_Result SD_Raw_WritePoll(SD_Card *sd)
 
 SD_Result SD_Raw_WriteSector(SD_Card *sd, uint32_t sector, const uint8_t *buffer)
 {
-    SD_Result result = SD_Raw_WriteStart(sd, sector, buffer);
-    while (result == SD_OK || result == SD_BUSY) {
-        result = SD_Raw_WritePoll(sd);
-        if (result == SD_OK) {
-            return SD_OK;
+    const uint32_t start = STM32_Millis();
+    SD_Result result;
+    while ((result = SD_Raw_WriteStart(sd, sector, buffer)) == SD_BUSY) {
+        if ((uint32_t)(STM32_Millis() - start) > SD_READY_TIMEOUT_MS) {
+            return SD_TIMEOUT;   /* nothing was written */
         }
+        STM32_WatchdogFeed();
+    }
+    if (result != SD_OK) {
+        return result;
+    }
+    while ((result = SD_Raw_WritePoll(sd)) == SD_BUSY) {
+        STM32_WatchdogFeed();    /* bounded by SD_WRITE_TIMEOUT_MS */
     }
     return result;
 }

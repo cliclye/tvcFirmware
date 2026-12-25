@@ -623,3 +623,9 @@ body.live-fs .clock-main strong{font-size:52px}
   .dash-plots .plot-grid{grid-template-rows:repeat(2,minmax(150px,1fr))}
   .dash-plots canvas.live-plot{min-height:120px}
 }
+/* graphs: a fixed comfortable height (about 150 px per plot row) instead of eating the window */
+@media(min-width:1151px){
+  .live-dash{grid-template-rows:auto minmax(150px,.5fr) minmax(170px,.7fr) minmax(300px,360px)!important}
+  .dash-plots .plot-grid{grid-template-rows:repeat(2,minmax(120px,1fr))}
+  .dash-plots canvas.live-plot{min-height:100px;max-height:150px}
+}

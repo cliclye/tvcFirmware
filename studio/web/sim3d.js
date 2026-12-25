@@ -75,6 +75,7 @@ function simField(key, label, step) {
 }
 let simSaveTimer = null;
 function simChanged() {
+  if (cfg && vehicle) updateGo();
   clearTimeout(simSaveTimer);
   simSaveTimer = setTimeout(() => saveState({sim}).catch(e => notice(e.message)), 600);
 }
@@ -103,7 +104,8 @@ function renderSimInputs() {
   if (charge && !pyroCompiledIn) {
     const unlocked = el("input", {type: "checkbox"}); unlocked.checked = sim.pyro_unlocked === 1;
     unlocked.onchange = () => { sim.pyro_unlocked = unlocked.checked ? 1 : 0; simChanged(); };
-    wrap.append(el("label", {class: "check"}, unlocked, " Fly as if the pyro outputs were unlocked. They are locked in the firmware now, so by default the charge does not fire and nothing deploys."));
+    wrap.append(el("label", {class: "check"}, unlocked, " Assume the locked output is available in the simulation."),
+      el("p", {class: "help", text: "Studio saves this assumption for simulations only. The checklist uses the local firmware settings. The board is unchanged."}));
   }
   wrap.append(el("h3", {class: "sub", text: "Fault injection"}),
     el("label", {class: "check"}, reverse, " Servo A installed backwards (what a failed tilt test would mean)"));
@@ -121,6 +123,7 @@ async function runSimFlight() {
   $("sim-run").disabled = true; $("sim-run").textContent = "Simulating…";
   try {
     simResult = await api("sim3d/run", simRequest());
+    $("sim-recovery-chip").hidden = !simResult.recovery.assumed_unlocked;
     simCol = Object.fromEntries(simResult.columns.map((c, i) => [c, i]));
     $("sim-empty").hidden = true; $("sim-results").hidden = false;
     renderSimSummary(); drawSimCharts();
@@ -136,6 +139,7 @@ action("sim-run", runSimFlight);
 function showReplay(replay) {
   if (typeof stopLive === "function" && live.active) stopLive();
   simResult = replay;
+  $("sim-recovery-chip").hidden = true;
   simCol = Object.fromEntries(replay.columns.map((c, i) => [c, i]));
   $("sim-empty").hidden = true; $("sim-results").hidden = false;
   renderSimSummary(); drawSimCharts();
@@ -202,19 +206,20 @@ function drawSimCharts() {
 }
 function renderBatch(result) {
   const box = $("sim-batch-result"); box.hidden = false;
-  const pct = Math.round(100 * result.success / result.count);
   const failures = result.runs.filter(r => !r.success);
   const canvas = el("canvas", {class: "log-chart", role: "img", "aria-label": "Wind versus tilt"});
-  const reasons = Object.entries(result.reasons || {}).map(([why, n]) => `${n} × ${why}`).join("; ");
-  const recovery = result.recovery || {deploys: true};
+  const reasons = Object.entries(result.reasons || {}).map(([why, n]) => `${n} × ${why}`).join(" · ");
+  const assumed = result.recovery?.assumed_unlocked;
+  const tone = failures.length ? "bad" : assumed ? "warn" : "good";
   box.replaceChildren(el("div", {class: "card-heading"}, el("div", {}, el("span", {class: "eyebrow", text: "MONTE CARLO"}),
-      el("h2", {text: `${result.ascent_ok} / ${result.count} powered flights held · ${result.success} / ${result.count} recovered`})),
-      el("span", {class: pct === 100 ? "chip good" : "chip bad", text: pct === 100 ? "robust in this envelope" : `${failures.length} failed`})),
-    el("p", {class: "help", text: "Each flight randomises wind, gusts, misalignment, pad lean, sensor noise, thrust (±5 %), CG, inertia and roll around your settings. OK means launch was detected, TVC held, the parachute opened and it landed under 9 m/s."}),
+      el("h2", {text: `${result.ascent_ok} / ${result.count} ascents held · ${result.success} / ${result.count} ${assumed ? "hypothetical recoveries" : "simulated recoveries"}`})),
+      el("span", {class: `chip ${tone}`, text: assumed ? "Assumed output" : failures.length ? `${failures.length} failed` : "Simulation only"})),
+    assumed ? el("div", {class: "check-line warn", text: "Hypothetical recovery. This batch assumes an output locked in the local firmware source. The checklist ignores this assumption."}) : "",
+    el("p", {class: "help", text: "Each run varies wind, gusts, misalignment, pad lean, sensor noise, thrust (±5 %), CG (±5 mm), inertia (±10 %) and roll. A successful run requires a controlled ascent and a modeled landing under parachute below 9 m/s."}),
     canvas,
-    el("div", {class: `check-line ${failures.length ? "bad" : "good"}`, text: failures.length
-      ? `Powered flight held in ${result.ascent_ok} of ${result.count}. Lost: ${reasons}.` + (!recovery.deploys && recovery.charge ? " The parachute never opens because the pyro outputs are locked: tick \"Fly as if the pyro outputs were unlocked\" under Recovery to test the rest." : "")
-      : "No failures in this set."}));
+    el("div", {class: `check-line ${tone}`, text: failures.length
+      ? `${reasons}.` + (!result.recovery?.deploys ? " The model has no available parachute output." : "")
+      : "All simulated runs met the model criteria."}));
   requestAnimationFrame(() => { scatter(canvas, result.runs); box.scrollIntoView({block: "nearest", behavior: "smooth"}); });
 }
 function scatter(canvas, runs) {
@@ -432,6 +437,7 @@ window.onTabShown = id => {
     for (const key of Object.keys(sim)) if (!(key in defaults)) delete sim[key];
   } catch (error) { notice(error.message); return; }
   renderSimInputs();
+  if (cfg && vehicle) updateGo();
   requestAnimationFrame(tick);
 })();
 
@@ -446,7 +452,8 @@ async function startLive() {
   $("replay-chip").hidden = true;
   play.playing = false;
   const meta = await api("sim3d/live/start", simRequest());
-  simResult = {columns: meta.columns, rows: [], summary: null, verdict: [], ignition_s: meta.ignition_s, model: meta.model, live: true};
+  $("sim-recovery-chip").hidden = !meta.recovery.assumed_unlocked;
+  simResult = {columns: meta.columns, rows: [], summary: null, verdict: [], ignition_s: meta.ignition_s, model: meta.model, recovery: meta.recovery, live: true};
   simCol = Object.fromEntries(meta.columns.map((c, i) => [c, i]));
   /* the pad phase (arming hold) is not interesting to watch: run it at full speed */
   for (let t = 0; t < meta.ignition_s - 1.5; t += 1) {

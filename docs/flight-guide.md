@@ -6,11 +6,36 @@ checklist → Flight logs); the commands are here for reference. Everything spec
 to your rocket is in [`Core/Inc/vehicle_config.h`](../Core/Inc/vehicle_config.h). After changing
 it, rebuild with `./scripts/build-firmware.sh` and repeat the bench checks.
 
-> **Status (2026-10-12):** the firmware builds, and every host test passes, including the
-> end-to-end flight simulation in `tests/test_flight.c` (pad arm → launch → closed-loop TVC →
-> apogee → parachute). **None of it has run on a real board yet.** The bench steps below are how
-> you find what simulation can't: servo direction, IMU mounting, power and real gains. Don't
-> skip them.
+> **v5.7 remains grounded with firmware 0.6.0.** The current image has no release servo
+> and its pyrotechnic outputs are locked. The board refuses both arming requests. Keep
+> the lock in place. An independent review of the physical recovery system and motor
+> suitability is still needed. The E12 examples below describe another vehicle.
+
+### Changes in 0.6.0
+
+- Flight and bench TVC outputs stay inactive until the firmware validates a matching
+  SD record. A missing card, invalid calibration, settings reset or recovery boot leaves
+  those outputs inactive. A zero pulse in the log means output off. The sensor-test
+  image also sends no servo pulses. The dedicated centre and demo images use their
+  own settings and are outside this check.
+- A stored record is checked for corruption, compatible compiled tunables and travel
+  limits. The record cannot verify mechanical alignment. A new firmware build with
+  different compiled tunables can invalidate the record. Studio reads the effective
+  endpoints from the board. Saving or resetting settings clears the live preview.
+- Replayed IMU data interrupts the confirmation timers. A hard sensor error or
+  saturation before confirmed launch still disarms. There is no automatic re-arm.
+- A flat pressure trace alone cannot establish a landing. After an in-flight fault,
+  landing confirmation waits for an earlier apogee event or the existing failsafe
+  interval, then requires fresh data consistent with rest near the pad. A transition
+  from FAULT to LANDED does not imply apogee. Timers remain independent.
+- The simulator can evaluate hypothetical ascents with recovery unavailable. The board
+  checks recovery availability separately. Acceptance of a configuration or a simulated
+  ascent provides no evidence of physical deployment.
+- Studio labels simulations that assume a locked recovery output is available. The
+  checklist ignores this assumption and uses the local project settings. The batch
+  report counts ascents separately from modeled recoveries. A saved flash record
+  identifies the file Studio last wrote. It cannot establish which image is on a
+  board today.
 
 ## 1. Parts list (Estes E12 build)
 
@@ -123,11 +148,12 @@ board has no serial port yet).
 
 ## 4. Bench checks (`easytvc_bench` image). Do all of them.
 
-The bench image never arms. The gimbal always tries to hold the motor so that it would push the
-rocket back to vertical.
+The bench image never arms. With valid saved calibration, the gimbal attempts to
+correct tilt. Keep motors and energetic devices disconnected during bench checks.
 
 1. **Power-up self test** (LiPo connected). Red → green → blue on the LED (the bench image is silent; the flight
-   image adds a short beep), then servo A sweeps centre → max → min → centre, then
+   image adds a short beep), then (after the SD card is read, so the saved trim is used) servo A
+   sweeps centre → max → min → centre around the trimmed centre, then
    servo B does the same, then the parachute servo opens and closes. Make sure the right servo
    moves at each step. Watch for binding: if the gimbal hits a stop, shrink `MIN_US`/`MAX_US`
    for that servo. To check the buzzer, use Live → Pad tools → "LED + buzzer check", or listen for the flight image's power-up beep; note it if there is none.
@@ -209,17 +235,20 @@ moves the TVC servos. The parachute servo stays where it is, so it can't drop a 
    final gyro calibration from those 3 s. TVC only starts when it detects the launch.
    - **DISARM** (red button in Live) cancels the arm while the rocket is on the pad (IDLE or
      ARMED). After liftoff the board ignores everything from the ground.
-   - If it gets bumped or tipped more than 20° it disarms, and arms again once it's still (the arm
-     request stays until you DISARM or power-cycle).
+   - If it gets bumped or tipped more than 20°, or a sensor reading goes bad, it disarms and stays
+     disarmed: slide to arm again once the rocket is back upright. It never re-arms by itself.
+   - A knock on the pad isn't a launch: launch needs 1.8 g sustained for 40 ms with nearly all of
+     it along the rocket (a sideways bump is ignored), and a repeated reading after a failed sensor
+     read never counts toward it.
    - **Override** (tick it before sliding, then confirm): arms at once even if the rocket is
      leaning or moving, and won't disarm if it tips. It does **not** re-take the gyro calibration,
      so use it only if the board was powered up standing still. Refused if the power-up
      calibration failed.
    - Power-cycling always comes back unarmed. Losing the link changes nothing on the board, so
      without a link you can't arm: arm before you walk away.
-   - **Red LED with a long beep every 2 s: do not launch.** That means the IMU failed, there's
-     no SD card, the configuration is invalid, or this is a recovery boot. Power-cycle and
-     check.
+   - **Red LED with a long beep every 2 s means do not launch.** Check the board issues in
+     Studio. The interlock also covers unavailable recovery, missing calibration, stale
+     pressure data and failures of required storage.
 4. Clear the area and launch. Launch is detected after 40 ms above `EASYTVC_LAUNCH_ACCEL_G` (1.8 g now)
    along the nose, and TVC starts 80 ms later. It keeps steering through burnout, coast, apogee and
    descent, and only stops once landing is confirmed (slow, within 30 m of the pad's altitude, for 2 s).

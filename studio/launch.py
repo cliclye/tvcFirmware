@@ -167,12 +167,20 @@ def validate_config(values: dict) -> dict:
         lo, mid, hi = (clean[f"SERVO_{s}_{k}_US"] for k in ("MIN", "CENTER", "MAX"))
         if not lo + 25 <= mid <= hi - 25:
             raise ValueError(f"Servo {s}: need MIN + 25 ≤ CENTER ≤ MAX − 25 µs.")
+        if abs((mid - lo) - (hi - mid)) > 10:
+            # The firmware swings the same amount each way (the shorter side), so an off-centre CENTER
+            # silently cuts the travel: 1250/1305/1750 would leave only ±55 µs of steering.
+            raise ValueError(f"Servo {s}: CENTER must sit midway between MIN and MAX (now {mid - lo} µs below, "
+                             f"{hi - mid} µs above, so it could only steer ±{min(mid - lo, hi - mid)} µs). "
+                             f"Move MIN and MAX with the centre.")
         if clean[f"SERVO_{s}_DIRECTION"] not in (-1, 1):
             raise ValueError(f"Servo {s} direction must be +1 or −1.")
     if clean["SERVO_A_CHANNEL"] == clean["SERVO_B_CHANNEL"]:
         raise ValueError("TVC servos A and B need different channels.")
     if clean["CHUTE_CHANNEL"] in (clean["SERVO_A_CHANNEL"], clean["SERVO_B_CHANNEL"]):
         raise ValueError("The parachute servo cannot share a channel with a TVC servo.")
+    if clean["CHUTE_CHANNEL"] and clean["CHUTE_CLOSED_US"] == clean["CHUTE_OPEN_US"]:
+        raise ValueError("The parachute servo needs distinct closed and open positions.")
     if clean["PYRO_CHUTE_CHANNEL"] == 2:
         raise ValueError("Pyro P2 can't be used: it's the processor's SWD pin, pulled high at every reset. Use P1 or P3.")
     if clean["SERVO_RATE_HZ"] not in SERVO_RATES:
@@ -213,8 +221,10 @@ IMAGES = ("bench", "flight", "sensortest", "pyrobench", "center", "servotest")
 
 
 def image_info(project: Path) -> dict:
-    # a changed pyro lock (easytvc_safety.h) makes every image out of date, like a changed setting
-    config_mtime = max(config_path(project).stat().st_mtime, (project / "Core" / "Inc" / "easytvc_safety.h").stat().st_mtime)
+    # A change to the board logic can invalidate a binary even if the settings
+    # and lock headers have not changed.
+    sources = [project / "CMakeLists.txt", *project.glob("Core/Inc/*.h"), *project.glob("Core/Src/*.c")]
+    config_mtime = max(p.stat().st_mtime for p in sources if p.is_file())
     images = {}
     for key in IMAGES:
         path = project / "build-arm" / f"easytvc_{key}.bin"
@@ -798,7 +808,7 @@ def sim_defaults():
     return {k: v[2] for k, v in SIM_INPUTS.items()}
 
 
-def sim_params(config: dict, vehicle: dict, sim: dict) -> list:
+def sim_params(config: dict, vehicle: dict, sim: dict, *, plan=None) -> list:
     clean = validate_config(config)
     if not isinstance(sim, dict) or not set(sim) <= set(SIM_INPUTS):
         raise ValueError("Simulation inputs are incomplete.")
@@ -840,32 +850,47 @@ def sim_params(config: dict, vehicle: dict, sim: dict) -> list:
     # than a real F15 and make launch detection (and so TVC start) look ~0.25 s earlier than it is.
     measured = isinstance(motor.get("curve"), list) and len(motor["curve"]) >= 2
     values["thrust_profile"] = 2 if measured else min(1, int(sim["thrust_profile"]))
-    # Recovery as the firmware will really do it (Core/Src/recovery_charge.c runs inside the sim)
-    values["chute_servo"] = 1 if clean["CHUTE_CHANNEL"] else 0
-    values["pyro_live"] = 1 if clean["PYRO_CHUTE_CHANNEL"] and (sim["pyro_unlocked"] or pyro_live_in_firmware()) else 0
-    values["chute_enabled"] = 1 if clean["CHUTE_CHANNEL"] or clean["PYRO_CHUTE_CHANNEL"] else 0
+    # Use the same snapshot for the desktop physics and its report, even if
+    # the source tree changes during a batch or an interactive simulation.
+    if plan is None:
+        plan = recovery_plan(clean, sim)
+    values["chute_servo"] = plan["servo"]
+    values["pyro_live"] = plan["charge_live"]
+    values["chute_enabled"] = plan["servo"] or plan["charge"]
     values["ignition_s"] = clean["ARM_HOLD_MS"] / 1000 + 2.0
     return [float(values[name]) for name in SIM3D_PARAMS]
 
 
-def pyro_live_in_firmware() -> bool:
+def pyro_live_in_firmware(project=None) -> bool:
     try:
-        return pyro_outputs_compiled_in(find_project())
+        project = project or find_project()
+        return project is not None and pyro_outputs_compiled_in(project)
     except (OSError, ValueError):
         return False
 
 
-def recovery_plan(config: dict, sim: dict | None = None) -> dict:
-    """What deploys the parachute, for the sim's verdict and the UI."""
+def recovery_plan(config: dict, sim: dict | None = None, *, project=None) -> dict:
+    """Snapshot of the desktop model. The source file cannot identify an installed image."""
+    if not isinstance(config, dict) or (sim is not None and not isinstance(sim, dict)):
+        raise ValueError("Missing recovery configuration or simulation inputs.")
+    assumption = (sim or {}).get("pyro_unlocked", 0)
+    if isinstance(assumption, bool) or assumption not in (0, 1):
+        raise ValueError("The simulated recovery option must be 0 or 1.")
     servo, charge = bool(config.get("CHUTE_CHANNEL")), bool(config.get("PYRO_CHUTE_CHANNEL"))
-    live = charge and bool((sim or {}).get("pyro_unlocked") or pyro_live_in_firmware())
-    return {"servo": servo, "charge": charge, "charge_live": live, "assumed_unlocked": live and not pyro_live_in_firmware(),
+    compiled = charge and pyro_live_in_firmware(project)
+    live = charge and (compiled or assumption == 1)
+    return {"servo": servo, "charge": charge, "charge_live": live, "assumed_unlocked": live and not compiled,
             "deploys": servo or live}
 
 
-def sim_verdict(s: dict, config: dict, sim: dict | None = None) -> list:
+def sim_verdict(s: dict, config: dict, *, plan: dict) -> list:
     out = []
     add = lambda level, text: out.append({"level": level, "text": text})
+    if plan["assumed_unlocked"]:
+        add("warn", "Hypothetical recovery. This simulation assumes an output that is locked in the local firmware source.")
+    elif not plan["deploys"]:
+        add("bad", "No parachute deployment is available in the model. The only configured output is locked in the local firmware source."
+            if plan["charge"] else "No parachute deployment is modeled. Recovery cannot be assessed.")
     if s["armed_t"] < 0:
         add("bad", "Never armed on the pad: check pad tilt against the arming tilt limit. TVC did not run.")
     if not s["liftoff"]:
@@ -883,17 +908,9 @@ def sim_verdict(s: dict, config: dict, sim: dict | None = None) -> list:
         add("warn", f"Rolling up to {s['max_roll_dps']:.0f}°/s during boost. The TVC compensates, but find the asymmetry (a lug, a crooked motor mount) before it gets worse.")
     if s["saturation_pct"] > 10:
         add("warn", f"The gimbal was at full travel {s['saturation_pct']:.0f}% of the burn: little margin left.")
-    plan = recovery_plan(config, sim)
     if s["launch_t"] >= 0 and s.get("tvc_on_t", -1) >= 0:
         add("info", f"Launch detected {s['launch_t']:.2f} s after ignition; TVC steering from {s['tvc_on_t']:.2f} s.")
-    if plan["charge"] and not plan["charge_live"] and not plan["servo"]:
-        add("bad", "No parachute: the ejection charge is the only recovery and the pyro outputs are locked in the firmware, "
-                   "so it never fires" + (f" (it was due at {s['charge_t']:.1f} s)." if s.get("charge_t", -1) >= 0 else "."))
-    elif not plan["servo"] and not plan["charge"]:
-        add("warn", "No recovery from the board (motor ejection only): the sim has no parachute.")
-    elif plan["deploys"]:
-        if plan["assumed_unlocked"]:
-            add("warn", "Flown as if the pyro outputs were unlocked. In the firmware as installed they are locked and the charge would not fire.")
+    if plan["deploys"]:
         if s["chute_t"] < 0:
             add("bad", "Parachute never opened.")
         elif s["chute_speed"] > 20:
@@ -913,25 +930,26 @@ def motor_curve(vehicle):
     return curve if isinstance(curve, list) and len(curve) >= 2 else E12_CURVE
 
 
-def run_sim3d(native, config, vehicle, sim):
-    params = sim_params(config, vehicle, sim)
+def run_sim3d(native, config, vehicle, sim, *, project=None):
+    plan = recovery_plan(config, sim, project=project)
+    params = sim_params(config, vehicle, sim, plan=plan)
     rows, summary = native.sim3d(params, curve=motor_curve(vehicle))
     s = dict(zip(SIM3D_SUMMARY, summary))
     model = rocket_model(vehicle)
     model.pop("vehicle")
-    return {"columns": SIM3D_COLUMNS, "rows": rows, "summary": s, "verdict": sim_verdict(s, validate_config(config), sim),
-            "recovery": recovery_plan(config, sim),
+    return {"columns": SIM3D_COLUMNS, "rows": rows, "summary": s, "verdict": sim_verdict(s, validate_config(config), plan=plan),
+            "recovery": plan,
             "ignition_s": params[SIM3D_PARAMS.index("ignition_s")], "model": model}
 
 
-def run_sim3d_batch(native, config, vehicle, sim, count=40):
+def run_sim3d_batch(native, config, vehicle, sim, count=40, *, project=None):
     """Monte Carlo: random wind direction/strength, turbulence, misalignment, pad tilt, sensor noise seed,
     plus build and motor spread: thrust +-5 %, CG +-5 mm, inertia +-10 %, and a random roll torque
     (either direction, up to 5x the set value) because nothing on a finless rocket stops it rolling."""
     import random
     count = max(5, min(200, int(count)))
     rng = random.Random(int(sim.get("seed", 1)))
-    runs, ok, reasons, plan = [], 0, {}, recovery_plan(config, sim)
+    runs, ok, reasons, plan = [], 0, {}, recovery_plan(config, sim, project=project)
     sim = {**sim_defaults(), **sim}
     for _ in range(count):
         trial = dict(sim)
@@ -944,7 +962,7 @@ def run_sim3d_batch(native, config, vehicle, sim, count=40):
         for key in ("wind_m_s", "gust_m_s", "misalign_deg", "pad_tilt_deg"):
             low, high, _ = SIM_INPUTS[key]
             trial[key] = min(high, max(low, trial[key]))
-        params = sim_params(config, vehicle, trial)
+        params = sim_params(config, vehicle, trial, plan=plan)
         at = SIM3D_PARAMS.index
         params[at("thrust_scale")] = rng.uniform(0.95, 1.05)
         dcg = rng.uniform(-0.005, 0.005)        # CG measured 5 mm off, + = further aft
@@ -961,23 +979,22 @@ def run_sim3d_batch(native, config, vehicle, sim, count=40):
         _, summary = native.sim3d(params, rows=False, curve=motor_curve(vehicle))
         s = dict(zip(SIM3D_SUMMARY, summary))
         ascent = bool(s["liftoff"] and s["launch_t"] >= 0 and not s["tvc_fault"])
-        recovered = bool(s["under_chute"] and 0 < s["landing_speed"] < 9)
-        success = ascent and (recovered or not plan["deploys"] and not plan["charge"])
+        recovered = bool(plan["deploys"] and s["under_chute"] and 0 < s["landing_speed"] < 9)
         late = s["launch_t"] > 1.0          # detected long after lift-off: the rocket had already tipped
         ascent = ascent and not late
-        why = ("" if success and not late else "did not lift off" if not s["liftoff"]
+        success = ascent and recovered
+        why = ("" if success else "did not lift off" if not s["liftoff"]
                else "launch not detected: TVC never started" if s["launch_t"] < 0
                else "launch detected late: TVC started after the rocket tipped" if late
                else "TVC lost control" if s["tvc_fault"] else "no parachute" if not s["under_chute"] else "hard landing")
-        success = success and not late
-        reasons[why] = reasons.get(why, 0) + (0 if success else 1)
+        if not success:
+            reasons[why] = reasons.get(why, 0) + 1
         ok += success
         runs.append({"success": success, "wind": trial["wind_m_s"], "gust": trial["gust_m_s"],
                      "misalign": trial["misalign_deg"], "pad_tilt": trial["pad_tilt_deg"],
                      "tilt": s["max_boost_tilt"], "apogee": s["apogee_m"], "drift": s["drift_m"],
                      "landing": s["landing_speed"], "fault": bool(s["tvc_fault"]), "ascent": ascent, "why": why,
                      "launch_t": s["launch_t"]})
-    reasons.pop("", None)
     return {"count": count, "success": ok, "runs": runs, "reasons": reasons, "ascent_ok": sum(r["ascent"] for r in runs),
             "recovery": plan}
 
@@ -1279,6 +1296,11 @@ def upgrade_vehicle(vehicle: dict | None) -> dict:
                            "total_mass_g": 58, "prop_mass_g": 36})
     v["motor"].setdefault("diameter_mm", 24.0)
     v["motor"].setdefault("length_mm", 95.0)
+    if "curve" not in v["motor"] and "F15" in str(v["motor"].get("name", "")):
+        # A vehicle written by hand (or by a CAD export) names the F15 but has no curve: without one
+        # the sim flew a generic shape that rises faster than a real F15 and made launch detection
+        # look ~0.25 s earlier and the launch margin far bigger than they are.
+        v["motor"]["curve"] = [list(p) for p in F15_CURVE]
     if "curve" not in v["motor"] and "E12" in str(v["motor"].get("name", "")):
         v["motor"]["curve"] = E12_CURVE
         v["motor"].update(name="Estes E12 (NAR data)", avg_thrust_n=11.15, burn_s=2.44, total_mass_g=59.9, prop_mass_g=35.9)
@@ -1614,12 +1636,14 @@ def replay_session(project, data_id, config, vehicle) -> dict:
 INJECTIONS = {"kick": 1, "gust": 2, "jam": 3, "free": 4, "manual": 5, "auto": 6, "spin": 7}
 
 
-def live_start(native, config, vehicle, sim):
-    params = sim_params(config, vehicle, sim)
-    native.sim3d_begin(params, curve=motor_curve(vehicle))
+def live_start(native, config, vehicle, sim, *, project=None):
+    plan = recovery_plan(config, sim, project=project)
+    params = sim_params(config, vehicle, sim, plan=plan)
+    native.sim3d_begin(params, curve=motor_curve(vehicle), context=(validate_config(config), plan))
     model = rocket_model(vehicle)
     model.pop("vehicle")
-    return {"columns": SIM3D_COLUMNS, "ignition_s": params[SIM3D_PARAMS.index("ignition_s")], "model": model}
+    return {"columns": SIM3D_COLUMNS, "ignition_s": params[SIM3D_PARAMS.index("ignition_s")], "model": model,
+            "recovery": plan}
 
 
 def live_step(native, config, seconds, manual=None):
@@ -1633,11 +1657,12 @@ def live_step(native, config, seconds, manual=None):
             native.sim3d_inject(INJECTIONS["manual"], float(max(-1, min(1, manual[0]))), float(max(-1, min(1, manual[1]))))
         else:
             raise ValueError("Joystick input must be [a, b] in -1..1.")
-    rows, summary = native.sim3d_advance(float(seconds))
+    rows, summary, (initial_config, plan) = native.sim3d_advance(float(seconds))
     s = dict(zip(SIM3D_SUMMARY, summary))
     out = {"rows": rows, "summary": s, "done": bool(s["done"])}
     if out["done"]:
-        out["verdict"] = sim_verdict(s, validate_config(config))
+        out["verdict"] = sim_verdict(s, initial_config, plan=plan)
+        out["recovery"] = plan
     return out
 
 

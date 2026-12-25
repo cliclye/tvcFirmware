@@ -135,20 +135,20 @@ function renderRocket() {
   renderOutputs();
   const servo = cfg.CHUTE_CHANNEL !== 0, charge = cfg.PYRO_CHUTE_CHANNEL !== 0;
   const method = servo && charge ? `Release servo on S${cfg.CHUTE_CHANNEL} and ejection charge on P${cfg.PYRO_CHUTE_CHANNEL}`
-    : servo ? `Release servo on header S${cfg.CHUTE_CHANNEL}` : charge ? `Ejection charge on P${cfg.PYRO_CHUTE_CHANNEL}` : "None from the board (motor ejection)";
+    : servo ? `Release servo on header S${cfg.CHUTE_CHANNEL}` : charge ? `Ejection charge on P${cfg.PYRO_CHUTE_CHANNEL}` : "No onboard recovery configured";
   $("cfg-recovery-method").replaceChildren(el("strong", {text: method}),
-    el("span", {text: !servo && !charge ? " · choose a servo header or pyro terminal under Board outputs above."
+    el("span", {text: !servo && !charge ? " · The flight firmware will refuse to arm."
       : ` · ${servo ? `the servo opens at detected apogee, or ${(cfg.CHUTE_BACKUP_MS / 1000).toFixed(1)} s after launch at the latest` : ""}${servo && charge ? "; " : ""}`
-        + `${charge ? `the charge fires ${cfg.PYRO_DEPLOY_ALT_M ? `when the rocket comes back down through ${cfg.PYRO_DEPLOY_ALT_M} m` : "at apogee"}`
+        + `${charge ? `the configured request is due ${cfg.PYRO_DEPLOY_ALT_M ? `when the rocket comes back down through ${cfg.PYRO_DEPLOY_ALT_M} m` : "at apogee"}`
           + `${cfg.PYRO_CHUTE_DELAY_MS ? ` + ${cfg.PYRO_CHUTE_DELAY_MS} ms` : ""}, or ${(cfg.PYRO_BACKUP_MS / 1000).toFixed(1)} s after launch at the latest (the timer, if the barometer fails)` : ""}.`}));
   $("cfg-recovery-lock").hidden = !charge;
   const nothingDeploys = charge && !servo && !pyroCompiledIn;
   $("cfg-recovery-lock").className = `assessment ${pyroCompiledIn || nothingDeploys ? "bad-note" : ""}`;
   $("cfg-recovery-lock").textContent = nothingDeploys
-    ? "Nothing on the board will deploy the parachute: the charge is the only recovery set, and the pyro outputs are locked in the firmware (EASYTVC_PYRO_OUTPUTS_COMPILED_IN 0), so it never fires. Only fly like this with a motor that has its own ejection charge (E12-4, not E12-0), or put the release servo back on a header under Board outputs."
+    ? "NO_RECOVERY · The local flight configuration has no available parachute output. The charge output is locked and no release servo is configured. The board will refuse both arming requests. A bench test or a simulated deployment cannot change this setting."
     : pyroCompiledIn
-    ? "Pyro outputs are LIVE in this firmware: the charge will really fire. Only connect an igniter at the pad, rocket pointed away from people."
-    : "Pyro outputs are locked in the firmware (EASYTVC_PYRO_OUTPUTS_COMPILED_IN 0). The board counts down and logs when the charge is due, but the pin stays off. They unlock only after the board's pyro circuit passes the bench test in the Guide.";
+    ? "The local source enables physical pyrotechnic outputs. Treat them as live. This screen cannot verify the installed image or deployment."
+    : "The local source locks pyrotechnic outputs. A logged request does not confirm deployment.";
   $("cfg-recovery-lock").append(" ", el("button", {class: "small", text: pyroCompiledIn ? "Lock pyro outputs" : "Unlock pyro outputs…", onclick: () => setPyroOutputs(!pyroCompiledIn).catch(error => notice(error.message))}));
   $("cfg-recovery").replaceChildren(...(servo ? [cfgField("CHUTE_BACKUP_MS", "Servo backup after launch · ms", 1000, 30000, 100)] : []),
     ...(servo ? RECOVERY_SERVO_FIELDS.map(f => cfgField(...f)) : []), ...(charge ? RECOVERY_PYRO_FIELDS.map(f => cfgField(...f)) : []));
@@ -178,7 +178,14 @@ function updateRocketStatus() {
   if (dirty) { box.textContent = "You have unsaved changes. Save, then build."; box.className = "assessment"; }
   else if (!images.flight || !images.bench) { box.textContent = "Not built yet."; box.className = "assessment"; }
   else if (images.flight.stale || images.bench.stale) { box.textContent = "Saved setup is newer than the firmware. Build again."; box.className = "assessment"; }
-  else { box.textContent = `Firmware is up to date (built ${fmtTime(images.flight.built)}).`; box.className = "assessment good"; }
+  else {
+    const recorded = appState.flashed;
+    const matches = recorded?.image === "flight" && recorded.sha256 === images.flight.sha256;
+    box.textContent = `Local flight image built ${fmtTime(images.flight.built)}. ` + (matches
+      ? "It matches Studio’s last flash record. The installed image remains unverified."
+      : "Studio has no matching flash record for this build.");
+    box.className = "assessment";
+  }
   updateGo();
 }
 /* The master pyro lock (Core/Inc/easytvc_safety.h). Unlocking is the user's own, confirmed choice. */
@@ -250,7 +257,7 @@ action("tune-to-rocket", async () => {
 /* ------------------------------------------------------------------ vehicle calculator */
 let vehicleSaveTimer = null;
 function vehicleChanged() {
-  renderVehicleResults();
+  renderVehicleResults(); updateGo();
   clearTimeout(modelTimer);
   modelTimer = setTimeout(async () => {
     try { rocketModel = (await api("rocket/model", {vehicle})).model; $("model-stats").classList.remove("stale"); renderModel(); }
@@ -379,21 +386,30 @@ function estimate() {
   const descent = Math.sqrt(2 * burnout * g / (rho * vehicle.chute_cd * chuteArea));
   return {liftoff, burnout, tw: m.avg_thrust_n / (liftoff * g), apogee_m: h, apogee_t: t, vmax, burnout_v, descent};
 }
+function motorMassWarning(e) {
+  // Estes F15-0 tech specs at https://estesrockets.com/products/f15-0-engines
+  const name = vehicle?.motor?.name || "";
+  if (e && /\bEstes\s+F15-0\b/i.test(name) && e.liftoff > 0.539)
+    return `Modeled liftoff mass of ${(e.liftoff * 1000).toFixed(1)} g exceeds the Estes F15-0 maximum lift weight of 539 g.`;
+  return "";
+}
 function renderVehicleResults() {
   const e = estimate(); const box = $("vehicle-results"), checks = $("vehicle-checks");
   if (!e) { box.replaceChildren(); checks.replaceChildren(); return; }
   const tile = (label, value) => el("div", {}, el("span", {text: label}), el("strong", {text: value}));
   box.replaceChildren(tile("LIFTOFF MASS", `${Math.round(e.liftoff * 1000)} g`), tile("AVG THRUST/WEIGHT", e.tw.toFixed(2)),
     tile("APOGEE (EST.)", e.no_liftoff ? "—" : `${Math.round(e.apogee_m)} m @ ${e.apogee_t.toFixed(1)} s`),
-    tile("MAX SPEED", e.no_liftoff ? "—" : `${e.vmax.toFixed(0)} m/s`), tile("DESCENT", e.descent ? `${e.descent.toFixed(1)} m/s` : "—"));
+    tile("MAX SPEED", e.no_liftoff ? "—" : `${e.vmax.toFixed(0)} m/s`), tile("WITH OPEN CHUTE", e.descent ? `${e.descent.toFixed(1)} m/s` : "—"));
   const items = [];
   const add = (level, text) => items.push(el("div", {class: `check-line ${level}`, text}));
   if (e.no_liftoff) add("bad", "Thrust is below the weight: it will not lift off.");
-  else if (e.tw < 2.5) add("bad", `Thrust/weight ${e.tw.toFixed(2)} is too low for TVC (aim for 3 or more): there's little control authority at low speed. Make it lighter.`);
-  else if (e.tw < 3) add("warn", `Thrust/weight ${e.tw.toFixed(2)} is marginal. Lighter is better.`);
+  else if (e.tw < 2) add("bad", `Thrust/weight ${e.tw.toFixed(2)} is too low: the rocket leaves the pad very slowly, wind tilts it more, and launch detection gets unreliable. Make it lighter (TVC steering itself comes from thrust, not speed).`);
+  else if (e.tw < 2.5) add("warn", `Thrust/weight ${e.tw.toFixed(2)}: a slow, gentle ascent. Fine for TVC; also check the motor maker's max liftoff weight.`);
   else add("good", `Thrust/weight ${e.tw.toFixed(2)}: OK.`);
   if (cfg && e.tw < cfg.LAUNCH_ACCEL_G + 0.3) add("warn", `Average acceleration ${e.tw.toFixed(2)} g is close to the launch threshold (${cfg.LAUNCH_ACCEL_G} g). Launch then depends on the motor's initial thrust spike. Check the thrust curve, or lower the threshold.`);
-  if (e.liftoff > 0.4) add("warn", "Over 400 g on an E12 class motor.");
+  const massWarning = motorMassWarning(e);
+  if (massWarning) add("bad", massWarning);
+  if (e.liftoff > 0.4 && /\bE12\b/i.test(vehicle.motor.name)) add("warn", "Over 400 g on an E12 class motor.");
   if (!e.no_liftoff && cfg && cfg.CHUTE_CHANNEL) {
     const ideal = (e.apogee_t + 0.5) * 1000;
     if (Math.abs(cfg.CHUTE_BACKUP_MS - ideal) > 1000) add("warn", `Parachute backup (${cfg.CHUTE_BACKUP_MS} ms) is far from apogee + 0.5 s (≈ ${Math.round(ideal / 100) * 100} ms).`);
@@ -401,7 +417,7 @@ function renderVehicleResults() {
   }
   if (e.descent > 8) add("bad", `Descent ${e.descent.toFixed(1)} m/s is too fast: use a bigger parachute.`);
   else if (e.descent > 6) add("warn", `Descent ${e.descent.toFixed(1)} m/s: a little fast for servos and the board.`);
-  else if (e.descent) add("good", `Descent ${e.descent.toFixed(1)} m/s: OK.`);
+  else if (e.descent) add("info", `Descent would be ${e.descent.toFixed(1)} m/s with the parachute fully open. This estimate assumes successful deployment.`);
   add("info", "Estimate: constant average thrust, vertical flight, no wind. Use OpenRocket for real numbers.");
   checks.replaceChildren(...items);
 }
@@ -572,7 +588,9 @@ function renderLive() {
   drawBubble(tx, ty);
   const servos = $("live-servos"); servos.replaceChildren();
   if (bench && cfg) [["A", bench.pulse_a], ["B", bench.pulse_b]].forEach(([n, us]) => {
-    const lo = cfg[`SERVO_${n}_MIN_US`], hi = cfg[`SERVO_${n}_MAX_US`], c = cfg[`SERVO_${n}_CENTER_US`];
+    if (!us) { servos.append(el("div", {class: "servo-meter"}, el("span", {text: `Servo ${n} · output off`}))); return; }
+    const cal = LT.boardCfg || cfg;
+    const lo = cal[`SERVO_${n}_MIN_US`], hi = cal[`SERVO_${n}_MAX_US`], c = cal[`SERVO_${n}_CENTER_US`];
     const pct = Math.max(0, Math.min(100, (us - 1000) / 10));
     const bar = el("div", {class: "servo-bar"}, el("i", {style: `left:${(lo - 1000) / 10}%;width:${(hi - lo) / 10}%`}), el("b", {style: `left:${pct}%`}), el("u", {style: `left:${(c - 1000) / 10}%`}));
     servos.append(el("div", {class: "servo-meter"}, el("span", {text: `Servo ${n} · ${us} µs`}), bar));
@@ -614,36 +632,37 @@ const CHECKLIST = [
   {id: "bench", title: "1 · Bench (bench image)", items: [
     ["b-flash", "Bench image flashed; board power-cycled"],
     ["b-led", "Power-up LED test shows red, then green, then blue (otherwise flip the LED setting)"],
-    ["b-sweep", "Power-up sweep: servo A moves, then B, then the parachute servo. Nothing binds at the ends"],
+    ["b-sweep2", "Power-up sweep: servo A moves, then B, around the trimmed centre. Nothing binds at the ends"],
     ["b-nose", "Nose axis correct: green LED solid (and Live → Pad tools agrees) with the rocket nose-up"],
     ["b-tilt-a", "Tilt test, servo A: when the nose leans, the nozzle swings to the opposite side"],
     ["b-tilt-b", "Tilt test, servo B: same for the other two directions"],
-    ["b-limit", "Past the give-up tilt (≈25°) the gimbal centres"],
+    ["b-straight", "Roll test: the motor points straight down the rocket at neutral, within 1° on both axes"],
+    ["b-diag", "Both servos at full travel together (diagonal): nothing binds"],
     ["b-power", "Power test: 30 s of loaded servos on the LiPo with no reboot (the sweep didn't re-run); regulator not too hot"],
     ["b-sd", "SD log read back in Flight logs shows the tilt test"],
-    ["b-chute", "Parachute release opens and closes reliably, and the parachute really comes out"]]},
+    ["b-pyro", "Recovery bench test: the pyro LED test fires the right channel, and nothing fires while armed"]]},
   {id: "prep", title: "2 · Flight prep", items: [
-    ["p-gains", "Gains checked in the Tuning lab with measured inertia and thrust arm"],
+    ["p-gains", "Gains tested in the Tuning lab on this rocket (result not marked stale)"],
     ["p-backup", "Parachute backup time set from the apogee estimate"],
     ["p-flight", "Flight image built from the saved setup and flashed; board power-cycled"],
-    ["p-weight", "Weighed: liftoff mass with motor under ~400 g"],
+    ["p-weight2", "Weighed with the motor: liftoff mass matches Rocket setup and is within the motor maker's max liftoff weight"],
     ["p-cg", "CG checked; gimbal centred and free"],
     ["p-battery", "2S LiPo fully charged (≥ 8.2 V on a meter)"],
     ["p-sd", "SD card in the board"],
-    ["p-motor", "E12-0 (no ejection charge) fitted and retained in the gimbal"],
-    ["p-chute", "Parachute packed with heat protection; release closed"]]},
+    ["p-motor2", "Motor fitted and retained in the gimbal; Rocket setup has this motor and its thrust curve"],
+    ["p-chute2", "Parachute packed with Nomex; ejection charge fitted and wired to the pyro channel"]]},
   {id: "pad", title: "3 · At the pad", items: [
     ["l-wind", "Low wind (calm for a first flight); clear field; spectators back"],
-    ["l-stand", "Rocket vertical on the stand and free to leave it"],
+    ["l-stand2", "Launch stand within 3° of vertical; rocket free to leave it"],
     ["l-igniter", "Igniter fitted; launch controller safe (key out)"],
     ["l-power", "Battery connected: beep and gimbal sweep seen"],
-    ["l-armed", "Hands off: green LED solid + chirp every second (ARMED), no red LED"],
+    ["l-armed2", "Slide to arm in Studio, hands off: green LED solid + chirp every second (ARMED), no red LED"],
     ["l-launch", "Controller armed, countdown, launch"]]},
   {id: "after", title: "4 · After the flight", items: [
     ["a-recover", "Rocket recovered; battery disconnected"],
     ["a-log", "Session read in Flight logs"]]},
 ];
-const PACKING = ["Rocket + gimbal", "E12-0 motors (+ spares)", "Igniters (+ spares)", "Launch controller + its battery", "Launch stand",
+const PACKING = ["Rocket + gimbal", "Motors (+ spares)", "Igniters (+ spares)", "Launch controller + its battery", "Launch stand",
   "Charged 2S LiPo + spare", "LiPo safe bag", "Laptop with EasyTVC Studio", "USB-C data cable", "USB-UART adapter + jumper wires",
   "SD card + card reader", "Parachute, wadding / Nomex", "Spare servo + pushrods", "Small screwdrivers / hex keys", "Tape, zip ties, CA glue",
   "Multimeter", "Fire extinguisher or water", "First-aid kit", "Phone / camera for video"];
@@ -661,23 +680,65 @@ function firmwareReady() {
   else if (flight.stale) reasons.push("Flight image is older than the saved setup.");
   const flashed = appState.flashed;
   if (!flashed || flashed.image !== "flight") reasons.push("Flight image not flashed from Studio.");
-  else if (flight && flashed.sha256 !== flight.sha256) reasons.push("The flashed flight image isn't the current build.");
+  else if (flight && flashed.sha256 !== flight.sha256) reasons.push("Studio’s last flash record differs from the local flight build.");
+  return reasons;
+}
+/* The GO light also flies the saved rocket in the 3D sim (firmware in the loop) and refuses on any
+ * red result: it must never say GO for a rocket the sim says crashes. Re-run whenever the setup,
+ * the rocket or the sim inputs change. */
+const goSim = {key: null, result: null, running: null};
+function goSimState() {
+  // The 3D sandbox may assume a deployment output. The checklist must always
+  // evaluate the local configuration without changing the user's saved scenario.
+  const inputs = {...(typeof sim !== "undefined" && sim ? sim : {}), pyro_unlocked: 0};
+  const key = JSON.stringify({cfg, vehicle, inputs, pyroCompiledIn});
+  if (goSim.key === key) return goSim.result;
+  if (goSim.running !== key) {
+    goSim.running = key;
+    api("sim3d/run", {config: cfg, vehicle, sim: inputs})
+      .then(r => r?.recovery?.assumed_unlocked === false && Array.isArray(r.verdict)
+        ? {verdict: r.verdict} : {error: "The simulation could not verify the local recovery settings."},
+        e => ({error: e.message}))
+      .then(result => { if (goSim.running !== key) return; goSim.key = key; goSim.result = result; goSim.running = null; updateGo(); });
+  }
+  return null;
+}
+function recoveryReasons() {
+  const reasons = [];
+  const servo = !!cfg.CHUTE_CHANNEL, pyro = !!cfg.PYRO_CHUTE_CHANNEL;
+  if (!servo && !pyro) reasons.push("No parachute deployment is set up.");
+  else if (!servo && !pyroCompiledIn) reasons.push("NO_RECOVERY · The local flight configuration has no available parachute output. The charge output is locked and there is no release servo.");
+  const e = vehicle && typeof estimate === "function" ? estimate() : null;
+  const massWarning = motorMassWarning(e);
+  if (massWarning) reasons.push(massWarning);
+  if (e && e.tw < 2.0) reasons.push(`Estimated average thrust-to-weight ratio of ${e.tw.toFixed(2)} is below Studio’s 2.0 check.`);
+  if (!vehicle) return [...reasons, "Vehicle data is unavailable."];
+  const r = goSimState();
+  if (!r) reasons.push("Checking the rocket in the 3D sim…");
+  else if (r.error) reasons.push(`3D sim: ${r.error}`);
+  else r.verdict.filter(v => v.level === "bad").forEach(v => reasons.push(`3D sim: ${v.text}`));
   return reasons;
 }
 function updateGo() {
   if (!cfg) return;
-  const reasons = firmwareReady();
+  const reasons = [...recoveryReasons(), ...firmwareReady()];
+  const t = liveStatus?.latest?.tlm, age = liveStatus?.age?.tlm;
+  const errors = liveStatus?.latest?.sys?.errors;
+  if (errors?.no_recovery) reasons.push("The connected board reports no available parachute output.");
+  if (errors?.no_trim) reasons.push("The connected board reports no valid servo calibration.");
+  if (!liveStatus?.connected || age == null || age >= 2.5 || !t?.flags?.preflight_ok || t.state !== "ARMED")
+    reasons.push("No fresh confirmation of board preflight checks and ARMED state.");
   for (const id of ["bench", "prep"]) { const m = sectionMissing(id); if (m.length) reasons.push(`${CHECKLIST.find(s => s.id === id).title}: ${m.length} open`); }
   const pad = sectionMissing("pad").filter(([k]) => k !== "l-launch");
   if (pad.length) reasons.push(`3 · At the pad: ${pad.length} open`);
   const go = reasons.length === 0;
   const banner = $("go-banner");
   banner.className = `go-banner ${go ? "go" : "nogo"}`;
-  banner.replaceChildren(el("div", {class: "go-light"}), el("div", {}, el("strong", {text: go ? "GO FOR LAUNCH" : "NO-GO"}),
-    el("p", {text: go ? "Every check is ticked and the flashed flight image is your current setup. Fly safe." : reasons.join(" · ")})));
+  banner.replaceChildren(el("div", {class: "go-light"}), el("div", {}, el("strong", {text: go ? "STUDIO CHECKS PASSED" : "NO-GO"}),
+    el("p", {text: go ? "The checklist cannot verify physical deployment or authorize a launch." : reasons.join(" · ")})));
   const side = $("sidebar-go"); side.className = `sidebar-go ${go ? "go" : ""}`;
-  side.querySelector("strong").textContent = go ? "GO" : "NO-GO";
-  side.querySelector("p").textContent = go ? "Ready to launch." : `${reasons.length} item${reasons.length === 1 ? "" : "s"} open`;
+  side.querySelector("strong").textContent = go ? "CHECKED" : "NO-GO";
+  side.querySelector("p").textContent = go ? "Studio checks passed." : `${reasons.length} item${reasons.length === 1 ? "" : "s"} open`;
 }
 function renderChecklists() {
   const wrap = $("checklists"); wrap.replaceChildren();
